@@ -1,4 +1,4 @@
-from cdisc_rules_engine.enums.static_tables import StaticTables
+from cdisc_rules_engine.enums.static_tables import StaticTables, dictionary_terms_table
 
 from .base_sql_operator import BaseSqlOperator
 
@@ -34,17 +34,20 @@ class ValidExDictTermReferenceOperator(BaseSqlOperator):
             )
 
         cast_expr = f"CAST({self._column_sql(target_column, alias=False, null_return=True)} AS TEXT)"
-        term_expr = "TRIM(regexp_split_to_table(term_name, '[,;]'))"
+        term_expr = "dt.term"
         if case_insensitive:
             cast_expr = f"LOWER({cast_expr})"
             term_expr = f"LOWER({term_expr})"
 
+        dictionary_join = f"JOIN {self.table_name} dd ON dd.id = dt.dict_id" if filter_conditions else ""
         query = f"""
             CASE
-                WHEN {cast_expr} IN (
-                    SELECT {term_expr}
-                    FROM {self.table_name}
-                    {'WHERE ' + ' AND '.join(filter_conditions) if filter_conditions else ''}
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM {dictionary_terms_table(self.table_name)} dt
+                    {dictionary_join}
+                    WHERE {term_expr} = {cast_expr}
+                    {'AND ' + ' AND '.join(filter_conditions) if filter_conditions else ''}
                 ) THEN TRUE
                 {whodrug_condition}
                 ELSE FALSE

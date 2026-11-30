@@ -2,7 +2,7 @@ import os
 from typing import Optional
 
 from cdisc_rules_engine.data_service.sql_interface import PostgresQLInterface
-from cdisc_rules_engine.enums.static_tables import StaticTables
+from cdisc_rules_engine.enums.static_tables import StaticTables, dictionary_terms_table
 from cdisc_rules_engine.enums.whodrug_files import WhoDrugFormats
 from cdisc_rules_engine.models.dictionaries.dictionary_types import DictionaryTypes
 from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
@@ -75,6 +75,22 @@ _SCHEMA_MAP = {
 }
 
 
+def _index_dictionary(pgi: PostgresQLInterface, table_name: str):
+    """Index term codes and split term names."""
+    terms_table = dictionary_terms_table(table_name)
+    pgi.execute_sql(f"DROP TABLE IF EXISTS {terms_table}")
+    pgi.execute_sql(
+        f"CREATE UNLOGGED TABLE {terms_table} AS "
+        f"SELECT id AS dict_id, TRIM(regexp_split_to_table(term_name, '[,;]')) AS term FROM {table_name}"
+    )
+    pgi.execute_sql(f"CREATE INDEX ON {terms_table} (term)")
+    pgi.execute_sql(f"CREATE INDEX ON {terms_table} (LOWER(term))")
+    pgi.execute_sql(f"CREATE INDEX IF NOT EXISTS {table_name}_term_code_idx ON {table_name} (term_code)")
+    pgi.execute_sql(f"CREATE INDEX IF NOT EXISTS {table_name}_term_code_lower_idx ON {table_name} (LOWER(term_code))")
+    pgi.execute_sql(f"ANALYZE {terms_table}")
+    pgi.execute_sql(f"ANALYZE {table_name}")
+
+
 def _path_size(path) -> int:
     return os.path.getsize(path) if path and os.path.isfile(path) else 0
 
@@ -117,6 +133,7 @@ def populate_dictionaries(
             )
 
             pgi.insert_data(schema.name, records)
+            _index_dictionary(pgi, schema.name)
             dictionary_metadata[dictionary_type] = metadata
 
             reporter.report_chunk(len(records))
