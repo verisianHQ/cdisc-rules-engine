@@ -19,7 +19,7 @@ from cdisc_rules_engine.data_service.postgresql_data_service import (
     BaseDatasetMetadata,
     PostgresQLDataService,
 )
-from cdisc_rules_engine.exceptions.custom_exceptions import MatchDatasetNotFoundError
+from cdisc_rules_engine.exceptions.custom_exceptions import MatchDatasetNotFoundError, UnknownDomainError
 from cdisc_rules_engine.models.dataset_metadata2 import DatasetMetadata2
 from cdisc_rules_engine.models.library_metadata_container import (
     LibraryMetadataContainer,
@@ -120,18 +120,14 @@ class SdtmStandardsContext(BaseStandardsContext):
         return variable
 
     def get_domain_metadata(self, domain: str) -> dict:
-        standard_data = self.get_standard_metadata()
-        for c in standard_data.get("classes", []):
-            domain_details = search_in_list_of_dicts(c.get("datasets", []), lambda item: item["name"] == domain)
-            if domain_details:
-                return domain_details
-        # If not found, and domain is SUPP-- or SQ--, fall back to SUPPQUAL if it is present
-        # Could be more efficiently done in a single passthrough, but will leave the rewrite until fully confirmed
-        # wrt SUPP domain handling
-        if domain.startswith("SUPP") or domain.startswith("SQ"):
-            domain_details = search_in_list_of_dicts(c.get("datasets", []), lambda item: item["name"] == "SUPPQUAL")
-            if domain_details:
-                return domain_details
+        classes = self.get_standard_metadata().get("classes", [])
+        # SUPP-- and SQ-- datasets are described by SUPPQUAL, in whichever class holds it
+        names = [domain, "SUPPQUAL"] if domain.startswith("SUPP") or domain.startswith("SQ") else [domain]
+        for name in names:
+            for c in classes:
+                domain_details = search_in_list_of_dicts(c.get("datasets", []), lambda item: item["name"] == name)
+                if domain_details:
+                    return domain_details
         return {}
 
     def get_domain_variables(self, domain: str):
@@ -188,26 +184,16 @@ class SdtmStandardsContext(BaseStandardsContext):
         if domain_details:
             # Domain found in the model
             class_name = convert_library_class_name_to_ct_class(domain_details["_links"]["parentClass"]["title"])
-            class_details = sdtm_utilities.get_class_metadata(model_details, class_name)
             variables_metadata = domain_details.get("datasetVariables", [])
             if variables_metadata:
                 variables_metadata.sort(key=lambda item: int(item["ordinal"]))
         else:
-            # Domain not found in the model. Use the new get_dataset_class method
             class_name = class_nm
-
             if class_name is None:
-                # Fall back to General Observations class for unknown domains
-                from cdisc_rules_engine.constants.classes import GENERAL_OBSERVATIONS_CLASS
+                raise UnknownDomainError(domain)
 
-                class_name = GENERAL_OBSERVATIONS_CLASS
-
+        if class_name in DETECTABLE_CLASSES:
             class_details = sdtm_utilities.get_class_metadata(model_details, class_name)
-
-        # Apply class-specific logic for detectable classes
-        from cdisc_rules_engine.constants.classes import DETECTABLE_CLASSES
-
-        if class_name and class_name in DETECTABLE_CLASSES:
             (
                 identifiers_metadata,
                 class_variables_metadata,
@@ -264,6 +250,8 @@ class SdtmStandardsContext(BaseStandardsContext):
             class_name = convert_library_class_name_to_ct_class(IG_class_details.get("name"))
         else:
             class_name = derived_class
+        if class_name is None:
+            raise UnknownDomainError(domain)
         IG_domain_details = self._ig_domain_details_standardisation(IG_domain_details)
         model_class_details = get_class_metadata(model_details, class_name)
         # Both custom and standard General Observations pull from model

@@ -37,6 +37,10 @@ def safe_numeric_cast_sql(value_sql: str) -> str:
         END"""
 
 
+def float_tolerant_numeric_sql(value_sql: str) -> str:
+    return f"CAST(CAST({safe_numeric_cast_sql(value_sql)} AS DOUBLE PRECISION) AS NUMERIC)"
+
+
 def numeric_aware_equals_sql(left_sql: str, right_sql: str) -> str:
     """
     Compare two SQL expressions for equality, preferring a numeric comparison when both

@@ -1,5 +1,7 @@
 from .base_sql_operator import BaseSqlOperator
 
+COMMA_JOINED_CODE_COLUMNS = {"define_variable_codelist_coded_codes"}
+
 
 class IsContainedByOperator(BaseSqlOperator):
     """Operator for checking if target values are contained by comparator collections."""
@@ -38,6 +40,9 @@ class IsContainedByOperator(BaseSqlOperator):
 
         if is_target_list or is_target_collection:
             return self._handle_array_target(target, comparator, value_is_literal, is_target_list)
+
+        if isinstance(target, str) and target in COMMA_JOINED_CODE_COLUMNS and self._exists(target):
+            return self._handle_comma_joined_target(target, comparator, value_is_literal)
 
         target_sql, target_empty_sql = self._get_scalar_target_sql(target, prefix, suffix)
         return self._handle_scalar_target(target_sql, target_empty_sql, comparator, value_is_literal)
@@ -104,32 +109,44 @@ class IsContainedByOperator(BaseSqlOperator):
         else:
             target_table_sql = self._collection_sql(target, lowercase=self.case_insensitive)
 
-        if isinstance(comparator, list):
-            if not comparator:
-                return self._do_check_operator(lambda: "FALSE")
-            comp_values = ", ".join(f"({self._constant_sql(v, lowercase=self.case_insensitive)})" for v in comparator)
-            comp_table_sql = f"(VALUES {comp_values})"
+        if isinstance(comparator, list) and not comparator:
+            return self._do_check_operator(lambda: "FALSE")
+        comp_table_sql = self._comparator_table_sql(comparator, value_is_literal)
+        return self._do_check_operator(lambda: self._all_contained_sql(target_table_sql, comp_table_sql))
 
-        elif isinstance(comparator, str) and comparator in self.operation_variables:
+    def _handle_comma_joined_target(self, target, comparator, value_is_literal):
+        if isinstance(comparator, list) and not comparator:
+            return self._do_check_operator(lambda: "FALSE")
+        target_sql = self._column_sql(target, lowercase=self.case_insensitive)
+        target_table_sql = f"(SELECT TRIM(code) FROM unnest(string_to_array({target_sql}, ',')) AS codes(code))"
+        comp_table_sql = self._comparator_table_sql(comparator, value_is_literal)
+        target_empty_sql = self._is_empty_sql(target)
+        return self._do_check_operator(
+            lambda: f"NOT ({target_empty_sql}) AND {self._all_contained_sql(target_table_sql, comp_table_sql)}"
+        )
+
+    def _comparator_table_sql(self, comparator, value_is_literal) -> str:
+        if isinstance(comparator, list):
+            comp_values = ", ".join(f"({self._constant_sql(v, lowercase=self.case_insensitive)})" for v in comparator)
+            return f"(VALUES {comp_values})"
+
+        if isinstance(comparator, str) and comparator in self.operation_variables:
             var = self.operation_variables[comparator]
             if var.type == "collection":
-                comp_table_sql = self._collection_sql(comparator, lowercase=self.case_insensitive)
-            else:
-                comp_sql = self._constant_sql(comparator, lowercase=self.case_insensitive)
-                comp_table_sql = f"(VALUES ({comp_sql}))"
+                return self._collection_sql(comparator, lowercase=self.case_insensitive)
+            return f"(VALUES ({self._constant_sql(comparator, lowercase=self.case_insensitive)}))"
 
-        elif isinstance(comparator, str) and not value_is_literal and self._exists(self.replace_prefix(comparator)):
+        if isinstance(comparator, str) and not value_is_literal and self._exists(self.replace_prefix(comparator)):
             comp_col = self.replace_prefix(comparator)
             comp_sql = self._column_sql(comp_col, lowercase=self.case_insensitive, alias=False)
             comp_empty = self._is_empty_sql(comp_col, alias=False)
-            comp_table_sql = f"(SELECT DISTINCT {comp_sql} FROM {self._table_sql()} WHERE NOT ({comp_empty}))"
+            return f"(SELECT DISTINCT {comp_sql} FROM {self._table_sql()} WHERE NOT ({comp_empty}))"
 
-        else:
-            comp_sql = self._constant_sql(comparator, lowercase=self.case_insensitive)
-            comp_table_sql = f"(VALUES ({comp_sql}))"
+        return f"(VALUES ({self._constant_sql(comparator, lowercase=self.case_insensitive)}))"
 
-        def sql():
-            return f"""NOT EXISTS (
+    @staticmethod
+    def _all_contained_sql(target_table_sql: str, comp_table_sql: str) -> str:
+        return f"""NOT EXISTS (
                 SELECT 1 FROM {target_table_sql} AS target_vals(t_val)
                 WHERE target_vals.t_val IS NOT NULL AND target_vals.t_val != ''
                 AND NOT EXISTS (
@@ -138,5 +155,3 @@ class IsContainedByOperator(BaseSqlOperator):
                     AND comp_vals.c_val = target_vals.t_val
                 )
             )"""
-
-        return self._do_check_operator(sql)

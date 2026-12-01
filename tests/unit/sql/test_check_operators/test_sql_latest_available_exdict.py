@@ -43,3 +43,20 @@ def test_sql_latest_available_exdict(
         }
     )
     assert_series_equals(result, expected_result)
+
+
+@pytest.mark.parametrize(
+    "dates,version,expected_result",
+    [
+        (["2024-06-01", "2024-09-01", "2026-10-15"], "27.1", [True, True, False]),
+        (["2024-06", "2024", "2024-08-31T23:59"], "27.0", [True, True, True]),
+        (["UNKNOWN", "2010-01-01", ""], "27.1", [True, True, True]),
+        (["2016-01-01", "2016-01-01"], "9.1", [False, False]),
+    ],
+)
+def test_sql_latest_available_exdict_or_higher(dates, version, expected_result):
+    sql_ops = create_sql_operators({"target": dates})
+    result = sql_ops.is_latest_available_external_dictionary_version(
+        {"target": "target", "version": version, "value_is_literal": True, "external_dictionary_type": "meddra"}
+    )
+    assert_series_equals(result, expected_result)
