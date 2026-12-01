@@ -54,6 +54,15 @@ class MatchDatasetNotFoundError(DomainNotFoundError):
     description = "Match dataset not found"
 
 
+class UnknownDomainError(DomainNotFoundError):
+    """Raised when a domain is in neither the IG nor the model and its class can't be derived"""
+
+    description = "Domain not in the CDISC Library"
+
+    def __init__(self, domain: str):
+        super().__init__(f"Domain {domain} is not in the CDISC Library and its class can't be determined")
+
+
 class DomainNotFoundInDefineXMLError(EngineError):
     code = 400
     description = "Domain is not found in Define XML file"

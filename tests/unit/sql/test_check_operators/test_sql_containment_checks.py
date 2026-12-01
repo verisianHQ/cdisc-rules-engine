@@ -499,3 +499,30 @@ def test_sql_contains_all_collection_target_list_comparator():
         {"target": "$collection_abc", "comparator": ["A", "B", "D"], "value_is_literal": True}
     )
     assert_series_equals(result, [False])
+
+
+@pytest.mark.parametrize(
+    "comparator,expected_result",
+    [
+        (["C1", "C2"], [True, False, False, False, True]),
+        ("$codes", [True, False, False, False, True]),
+    ],
+)
+def test_is_contained_by_checks_each_define_coded_code(comparator, expected_result):
+    sql_ops = create_sql_operators(
+        {"define_variable_codelist_coded_codes": ["C1,C2", "C1,C3", "", None, "C2"]},
+        extra_operation_variables={
+            "$codes": SqlOperationResult(
+                query="SELECT value FROM (VALUES ('C1'), ('C2')) AS t(value)", type="collection", subtype="Char"
+            )
+        },
+    )
+    check = {
+        "target": "define_variable_codelist_coded_codes",
+        "comparator": comparator,
+        "value_is_literal": isinstance(comparator, list),
+    }
+    contained = sql_ops.is_contained_by(check)
+    not_contained = sql_ops.is_not_contained_by(check)
+    assert_series_equals(contained, expected_result)
+    assert_series_equals(not_contained, [not v for v in expected_result])

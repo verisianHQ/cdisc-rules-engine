@@ -22,6 +22,7 @@ from cdisc_rules_engine.exceptions.custom_exceptions import (
     DomainNotFoundError,
     DomainNotFoundInDefineXMLError,
     MatchDatasetNotFoundError,
+    UnknownDomainError,
     FailedSchemaValidation,
     InvalidMatchKeyError,
     RuleFormatError,
@@ -458,6 +459,8 @@ class SQLRulesEngine:
             )
             if isinstance(exception, MatchDatasetNotFoundError):
                 message = "rule evaluation skipped - match dataset not found"
+            elif isinstance(exception, UnknownDomainError):
+                message = "rule evaluation skipped - domain not in the CDISC Library"
             else:
                 message = "rule evaluation skipped - operation domain not found"
             errors = [error_obj]
