@@ -24,6 +24,7 @@ class SqlJoinMerge:
         type: Literal["INNER", "LEFT", "RIGHT", "FULL OUTER"] = "INNER",
         extra_conditions: Optional[List[str]] = None,
         right_source: Optional[str] = None,
+        unique_right: bool = False,
     ) -> SqlTableSchema:
         """
         Perform a join operation on two SQL table schemas.
@@ -37,6 +38,7 @@ class SqlJoinMerge:
         IDVAR/IDVARVAL match) onto the join condition, in addition to the pivot column equalities.
         `right_source` is sql read in place of the right table (e.g. a subquery adding key columns);
         it must expose all of the right table's columns.
+        `unique_right` joins only the first right row (by id) of each pivot key.
 
         Example:
         Table A: USUBJID, AGE
@@ -57,6 +59,11 @@ class SqlJoinMerge:
         name = f"{left.name}_{type}_{right.name}_ON_{'_'.join(join_conditions)}"
         if right_source:
             name += f"_FROM_{right_source}"
+        right_sql = right_source or right.hash
+        if unique_right:
+            name += "_UNIQUE_RIGHT"
+            keys = ", ".join(f"u.{right.get_column_hash(column)}" for column in pivot_right)
+            right_sql = f"(SELECT DISTINCT ON ({keys}) * FROM {right_sql} u ORDER BY {keys}, u.id)"
         stored_hash = SqlTableSchema.derived(f"{name}_stored", pgi).hash
 
         existing = pgi.schema.get_table(name)
@@ -90,7 +97,7 @@ class SqlJoinMerge:
                 row_number() OVER (ORDER BY l.source_row_number, l.id, r.source_row_number, r.id) AS id,
                 {', '.join(selected_left_columns + selected_right_columns)}
             FROM {left.hash} l
-            {type} JOIN {right_source or right.hash} r ON {join_condition}
+            {type} JOIN {right_sql} r ON {join_condition}
         """
 
         if right_source:
