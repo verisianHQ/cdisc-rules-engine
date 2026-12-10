@@ -6,6 +6,7 @@ import click
 
 from cdisc_rules_engine.enums.base_enum import BaseEnum
 from cdisc_rules_engine.enums.progress_parameter_options import ProgressParameterOptions
+from cdisc_rules_engine.utilities.json_progress import JsonPhaseProgress
 from cdisc_rules_engine.utilities.report_progress import progress_bar_is_hidden
 
 
@@ -92,6 +93,30 @@ class PercentRuleProgressReporter(RuleProgressReporter):
         pass
 
 
+class JsonRuleProgressReporter(RuleProgressReporter):
+    def __init__(self, output_stream=None):
+        self._progress = JsonPhaseProgress(output_stream)
+        self._rule_id = None
+
+    def start(self, total_rules: int):
+        self._progress.start("validation", total_rules)
+
+    def start_rule(self, rule_id: str, rule_index: int, total_rules: int):
+        self._rule_id = rule_id
+
+    def set_dataset(self, dataset_name: str):
+        pass
+
+    def set_phase(self, phase: RuleProgressPhase):
+        pass
+
+    def end_rule(self):
+        self._progress.advance(self._rule_id)
+
+    def finish(self):
+        self._progress.finish()
+
+
 _CURSOR_UP_AND_CLEAR_LINE = "\x1b[1A\r\x1b[2K"
 
 
@@ -170,6 +195,8 @@ def get_rule_progress_reporter(progress_option: str) -> RuleProgressReporter:
         return DisabledRuleProgressReporter()
     if progress_option == ProgressParameterOptions.PERCENTS.value:
         return PercentRuleProgressReporter()
+    if progress_option == ProgressParameterOptions.JSON.value:
+        return JsonRuleProgressReporter()
     if progress_option == ProgressParameterOptions.VERBOSE_OUTPUT.value:
         return DisabledRuleProgressReporter()
     return ClickRuleProgressBar()

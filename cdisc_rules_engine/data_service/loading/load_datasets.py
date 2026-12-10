@@ -17,6 +17,7 @@ from cdisc_rules_engine.readers.data_readers.data_reader_factory import (
 from cdisc_rules_engine.services import logger
 from cdisc_rules_engine.utilities.ingestion_progress import (
     DisabledIngestionProgressReporter,
+    IngestionPhase,
     IngestionProgressReporter,
 )
 
@@ -35,7 +36,7 @@ class SqlDatasetLoader:
         """
         reporter = progress_reporter or DisabledIngestionProgressReporter()
         total_bytes = sum(os.path.getsize(path) for path in dataset_paths if os.path.exists(path))
-        reporter.start(total_files=len(dataset_paths), total_bytes=total_bytes)
+        reporter.start(total_files=len(dataset_paths), total_bytes=total_bytes, phase=IngestionPhase.DATASETS)
 
         try:
             return [

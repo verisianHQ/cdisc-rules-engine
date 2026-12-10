@@ -10,6 +10,7 @@ from cdisc_rules_engine.readers.codelist_reader import CodelistReader
 from cdisc_rules_engine.services import logger
 from cdisc_rules_engine.utilities.ingestion_progress import (
     DisabledIngestionProgressReporter,
+    IngestionPhase,
     IngestionProgressReporter,
 )
 
@@ -63,7 +64,11 @@ def populate_codelists(
     pgi.create_table(schema)
 
     reporter = progress_reporter or DisabledIngestionProgressReporter()
-    reporter.start(total_files=len(valid_ct_paths), total_bytes=sum(path.stat().st_size for path in valid_ct_paths))
+    reporter.start(
+        total_files=len(valid_ct_paths),
+        total_bytes=sum(path.stat().st_size for path in valid_ct_paths),
+        phase=IngestionPhase.CODELISTS,
+    )
 
     try:
         for file_index, file_path in enumerate(valid_ct_paths):
