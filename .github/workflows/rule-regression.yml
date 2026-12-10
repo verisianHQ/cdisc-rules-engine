@@ -2,14 +2,7 @@ name: Rule Regression
 
 on:
   pull_request_target:
-    types: [opened, ready_for_review]
-    paths:
-      - "cdisc_rules_engine/**"
-      - "resources/**"
-      - "scripts/**"
-      - "requirements.txt"
-      - "core.py"
-      - "requirements-dev.txt"
+    types: [opened, reopened, synchronize, ready_for_review]
   issue_comment:
     types: [created]
 
@@ -17,24 +10,42 @@ permissions:
   contents: read
   pull-requests: write
   issues: write
+  statuses: write
 
 env:
   CONTRIBUTOR_REPO: verisianHQ/core-contributor
   CONTRIBUTOR_REF: main
   RESULT_MARKER: "<!-- rule-regression-result -->"
+  STATUS_CONTEXT: rule-regression
+  ENGINE_PATHS: '^(cdisc_rules_engine/|resources/|scripts/|core\.py$|requirements(-dev)?\.txt$)'
 
 jobs:
   prompt:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     steps:
-      - name: Ask which suite to run
+      - name: Set required status and ask which suite to run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ACTION: ${{ github.event.action }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          files=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+          if ! grep -qE "$ENGINE_PATHS" <<<"$files"; then
+            gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=success -f context="$STATUS_CONTEXT" \
+              -f description="No engine changes, regression not needed" >/dev/null
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=pending -f context="$STATUS_CONTEXT" \
+            -f description="Required: comment /regression sdtm or /regression adam" >/dev/null
+          if [[ "$DRAFT" == "true" || ( "$ACTION" != "opened" && "$ACTION" != "ready_for_review" ) ]]; then
+            exit 0
+          fi
+
           gh pr comment "$PR_NUMBER" --body "Run rule regression (engine \`$BASE_REF\` vs this PR) against core-contributor?
 
           Once you've reviewed the PR's code, reply with one of:
@@ -43,7 +54,8 @@ jobs:
 
           where \`[commit sha]\` is the head commit you reviewed (defaults to the PR's latest commit).
           Only run it on code you've read since the run executes the PR's code.
-          Only people with write access can trigger it."
+          Only people with write access can trigger it.
+          A completed run on the PR's latest commit is required to merge. Please re-run after pushing new commits."
 
   parse:
     if: >-
@@ -102,8 +114,11 @@ jobs:
             echo "contributor_sha=$contributor_sha"
           } >> "$GITHUB_OUTPUT"
 
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh api "repos/$GH_REPO/statuses/$head_sha" -f state=pending -f context="$STATUS_CONTEXT" \
+            -f description="${standard^^} regression running" -f target_url="$run_url" >/dev/null
           gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=rocket >/dev/null
-          gh pr comment "$PR_NUMBER" --body "Started **${standard^^}** regression on \`${head_sha:0:8}\` (baseline: \`$(jq -r .base.ref <<<"$pr")\` merge base \`${merge_base:0:8}\`): [view run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          gh pr comment "$PR_NUMBER" --body "Started **${standard^^}** regression on \`${head_sha:0:8}\` (baseline: \`$(jq -r .base.ref <<<"$pr")\` merge base \`${merge_base:0:8}\`): [view run]($run_url)"
 
   run:
     needs: parse
@@ -246,6 +261,17 @@ jobs:
               await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
             }
 
+      - name: Mark regression check complete
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.parse.outputs.head_sha }}
+          STANDARD: ${{ needs.parse.outputs.standard }}
+        run: |
+          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=success -f context="$STATUS_CONTEXT" \
+            -f description="${STANDARD^^} regression completed, see PR comment for diffs" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+
   report-failure:
     needs: [parse, run, compare]
     if: needs.parse.result == 'success' && (failure() || cancelled())
@@ -254,14 +280,19 @@ jobs:
       actions: read
       pull-requests: write
       issues: write
+      statuses: write
     steps:
       - name: Comment failure
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ needs.parse.outputs.head_sha }}
           STANDARD: ${{ needs.parse.outputs.standard }}
         run: |
+          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=failure -f context="$STATUS_CONTEXT" \
+            -f description="${STANDARD^^} regression run did not complete" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
           failed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --paginate --jq '
             .jobs[]
             | select(.conclusion == "failure" or .conclusion == "cancelled")
