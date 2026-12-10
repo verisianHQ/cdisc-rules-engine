@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 import click
 
 from cdisc_rules_engine.enums.progress_parameter_options import ProgressParameterOptions
+from cdisc_rules_engine.utilities.json_progress import JsonPhaseProgress
 
 
 def progress_bar_is_hidden(bar: click.progressbar) -> bool:
@@ -69,6 +70,24 @@ class PercentReportProgressReporter(ReportProgressReporter):
         pass
 
 
+class JsonReportProgressReporter(ReportProgressReporter):
+    def __init__(self, output_stream=None):
+        self._progress = JsonPhaseProgress(output_stream)
+        self._label = None
+
+    def start(self, total_steps: int):
+        self._progress.start("reporting", total_steps)
+
+    def start_step(self, label: str):
+        self._label = label
+
+    def end_step(self):
+        self._progress.advance(self._label)
+
+    def finish(self):
+        self._progress.finish()
+
+
 class ClickReportProgressBar(ReportProgressReporter):
     """
     Renders a status line naming the report step currently being written,
@@ -117,6 +136,8 @@ def get_report_progress_reporter(progress_option: str) -> ReportProgressReporter
         return DisabledReportProgressReporter()
     if progress_option == ProgressParameterOptions.PERCENTS.value:
         return PercentReportProgressReporter()
+    if progress_option == ProgressParameterOptions.JSON.value:
+        return JsonReportProgressReporter()
     if progress_option == ProgressParameterOptions.VERBOSE_OUTPUT.value:
         return DisabledReportProgressReporter()
     return ClickReportProgressBar()
