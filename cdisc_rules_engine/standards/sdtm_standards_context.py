@@ -1,4 +1,4 @@
-from typing import Any, List, Dict
+from typing import Any, List, Dict, Optional
 from collections import defaultdict
 
 from cdisc_rules_engine.constants.classes import (
@@ -147,12 +147,25 @@ class SdtmStandardsContext(BaseStandardsContext):
                 return variables_metadata
         return []
 
+    @staticmethod
+    def _parent_class_name(metadata: dict, dataset_details: dict) -> Optional[str]:
+        """
+        Resolves via href: before SDTM 2.0 / SDTMIG 3.4 the parentClass title is the
+        class label (e.g. "Trial Design Model") and not its name ("Trial Design").
+        """
+        parent_class = dataset_details.get("_links", {}).get("parentClass", {})
+        href = parent_class.get("href")
+        if href:
+            for class_details in metadata.get("classes", []):
+                if class_details.get("_links", {}).get("self", {}).get("href") == href:
+                    return convert_library_class_name_to_ct_class(class_details["name"])
+        title = parent_class.get("title")
+        return convert_library_class_name_to_ct_class(title) if title else None
+
     def get_domain_class(self, domain: str):
         domain_details = self.get_domain_metadata(domain)
         if domain_details:
-            parent_class = domain_details.get("_links", {}).get("parentClass", {})
-            if parent_class:
-                return convert_library_class_name_to_ct_class(parent_class.get("title"))
+            return self._parent_class_name(self.get_standard_metadata(), domain_details)
         return None
 
     def get_model_metadata(self):
@@ -187,7 +200,7 @@ class SdtmStandardsContext(BaseStandardsContext):
 
         if domain_details:
             # Domain found in the model
-            class_name = convert_library_class_name_to_ct_class(domain_details["_links"]["parentClass"]["title"])
+            class_name = self._parent_class_name(model_details, domain_details)
             class_details = sdtm_utilities.get_class_metadata(model_details, class_name)
             variables_metadata = domain_details.get("datasetVariables", [])
             if variables_metadata:
