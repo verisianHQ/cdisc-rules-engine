@@ -413,3 +413,65 @@ def test_one_to_many_rows_follow_right_row_order():
         {"key": 1, "name": "Alice", "age": 10},
         {"key": 2, "name": "Bob", "age": 5},
     ]
+
+
+def test_unique_right_joins_first_right_row_per_key():
+    ds = PostgresQLDataService.instance()
+    context = DefaultStandardsContext()
+    left = PostgresQLDataService.add_test_dataset(ds, "l", {"key": [1, 2], "name": ["Alice", "Bob"]}, context)
+    right = PostgresQLDataService.add_test_dataset(ds, "r", {"key": [2, 1, 1, 1], "age": [5, 30, 20, 10]}, context)
+
+    schema = SqlJoinMerge.perform_join(ds.pgi, left, right, ["key"], ["key"], "LEFT", unique_right=True)
+
+    assert _relkind(ds, schema.hash) == "v"
+    assert _rows(ds, schema) == [
+        {"key": 1, "name": "Alice", "age": 30},
+        {"key": 2, "name": "Bob", "age": 5},
+    ]
+    assert SqlJoinMerge.perform_join(ds.pgi, left, right, ["key"], ["key"], "LEFT").name != schema.name
+
+
+def _merge_dm(ds, context, original, match_key=("USUBJID",)):
+    name = context.perform_merge(
+        data_service=ds,
+        original=original,
+        dataset_metadata=ds.get_dataset_metadata(original),
+        merge_spec={"domain_name": "DM", "match_key": list(match_key)},
+        rule={},
+    )
+    schema = ds.pgi.schema.get_table(name)
+    rfstdtc = schema.get_column_hash("dm.rfstdtc")
+    ds.pgi.execute_sql(f"SELECT {SOURCE_ROW_NUMBER} AS row, {rfstdtc} AS rfstdtc FROM {schema.hash} ORDER BY id")
+    return [(row["row"], row["rfstdtc"]) for row in ds.pgi.fetch_all()]
+
+
+def test_dm_merge_with_duplicated_usubjid_keeps_one_row_per_record(sdtm_standards_context):
+    ds = PostgresQLDataService.instance()
+    dm = {"USUBJID": ["U1", "U2", "U1"], "RFSTDTC": ["2022-03-20", "2022-04-01", "2022-05-01"]}
+    cm = {"USUBJID": ["U1", "U2", "U1"], "CMSTDTC": ["2022-03-21", "2022-04-02", "2022-03-25"]}
+    PostgresQLDataService.add_test_dataset(ds, "dm", dm, sdtm_standards_context)
+    PostgresQLDataService.add_test_dataset(ds, "cm", cm, sdtm_standards_context)
+
+    assert _merge_dm(ds, sdtm_standards_context, "cm") == [(1, "2022-03-20"), (2, "2022-04-01"), (3, "2022-03-20")]
+    assert _merge_dm(ds, sdtm_standards_context, "dm") == [(1, "2022-03-20"), (2, "2022-04-01"), (3, "2022-03-20")]
+
+
+def test_one_to_many_merge_other_than_dm_keeps_every_pair(sdtm_standards_context):
+    ds = PostgresQLDataService.instance()
+    PostgresQLDataService.add_test_dataset(
+        ds, "ae", {"USUBJID": ["U1"], "AETERM": ["Headache"]}, sdtm_standards_context
+    )
+    PostgresQLDataService.add_test_dataset(
+        ds, "ex", {"USUBJID": ["U1", "U1"], "EXSTDTC": ["2022-01-01", "2022-02-01"]}, sdtm_standards_context
+    )
+
+    name = sdtm_standards_context.perform_merge(
+        data_service=ds,
+        original="ae",
+        dataset_metadata=ds.get_dataset_metadata("ae"),
+        merge_spec={"domain_name": "EX", "match_key": ["USUBJID"]},
+        rule={},
+    )
+
+    ds.pgi.execute_sql(f"SELECT COUNT(*) AS n FROM {ds.pgi.schema.get_table(name).hash}")
+    assert ds.pgi.fetch_one()["n"] == 2

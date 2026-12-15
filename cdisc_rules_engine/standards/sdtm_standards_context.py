@@ -36,6 +36,7 @@ from cdisc_rules_engine.utilities.sdtm_utilities import (
 )
 from cdisc_rules_engine.utilities.utils import (
     convert_library_class_name_to_ct_class,
+    get_sided_match_keys,
     search_in_list_of_dicts,
 )
 from cdisc_rules_engine.utilities import sdtm_utilities
@@ -392,7 +393,13 @@ class SdtmStandardsContext(BaseStandardsContext):
                 rule=rule,
             )
         else:
-            return self._do_join_merge(data_service, original=original, merge_spec=merge_spec)
+            right_keys = [key.lower() for key in get_sided_match_keys(merge_spec.get("match_key", []), "right")]
+            return self._do_join_merge(
+                data_service,
+                original=original,
+                merge_spec=merge_spec,
+                unique_right=right == "dm" and "usubjid" in right_keys,
+            )
 
     @classmethod
     def rule_applies_to_domain(
