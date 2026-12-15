@@ -1,6 +1,7 @@
 from collections import OrderedDict
 
 from cdisc_rules_engine.constants.classes import DETECTABLE_CLASSES
+from cdisc_rules_engine.exceptions.custom_exceptions import UnknownDomainError
 from cdisc_rules_engine.models.sql_operation_result import SqlOperationResult
 from cdisc_rules_engine.sql_operations.sql_base_operation import SqlBaseOperation
 from typing import List
@@ -33,7 +34,11 @@ class SqlGetColumnOrderFromLibrary(SqlBaseOperation):
         # once at the model level and aren't always relisted in IG,
         # so an IG-only fetch can miss columns. Merge in model's
         # variables for domain classes where the model applies
-        if self.get_dataset_class(domain) in DETECTABLE_CLASSES:
+        dataset_class = self.get_dataset_class(domain)
+        if not variables_metadata and dataset_class is None:
+            raise UnknownDomainError(domain)
+
+        if dataset_class in DETECTABLE_CLASSES:
             model_variables = self._get_variables_metadata_from_standard_model(domain)
             variables_metadata = self._merge_model_variables(variables_metadata, model_variables, domain)
 
