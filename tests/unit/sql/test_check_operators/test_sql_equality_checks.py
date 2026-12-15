@@ -374,3 +374,16 @@ def test_not_equal_to_type_insensitive_numeric_ignores_float_noise():
         {"target": "target", "comparator": "VAR2", "value_is_literal": False, "type_insensitive": "numeric"}
     )
     assert_series_equals(result, [False, False, False, True, True, False])
+
+
+def test_not_equal_to_type_insensitive_numeric_keeps_whole_numbers_exact():
+    sql_ops = create_sql_operators(
+        {
+            "target": ["1234567890123456", "12345678901234567890", "1234567890123456", "3", "1"],
+            "VAR2": ["1234567890123457", "12345678901234567891", "1234567890123456.0", "2.9999999999999996", "1E0"],
+        }
+    )
+    result = sql_ops.not_equal_to(
+        {"target": "target", "comparator": "VAR2", "value_is_literal": False, "type_insensitive": "numeric"}
+    )
+    assert_series_equals(result, [True, True, False, False, False])

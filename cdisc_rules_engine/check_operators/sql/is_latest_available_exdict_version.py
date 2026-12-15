@@ -74,11 +74,13 @@ class IsLatestAvailableExDictVersionOperator(BaseSqlOperator):
         if not version_mapping:
             raise Exception(f"Unsupported external dictionary type: {external_dictionary_type}")
 
-        target_date_sql = f'LEFT(TRIM(CAST({self._column_sql(target, alias=False)} AS TEXT)), 10) COLLATE "C"'
+        date_sql = f'LEFT(TRIM(CAST({self._column_sql(target, alias=False)} AS TEXT)), 10) COLLATE "C"'
+        # A partial date is padded to its earliest day: 2020 -> 2020-01-01, 2020-03 -> 2020-03-01
+        target_date_sql = f"({date_sql} || RIGHT('-01-01', 10 - LENGTH({date_sql})))"
 
         sorted_versions = sorted(version_mapping.items(), key=lambda x: x[1], reverse=True)
 
-        effective_version_sql = f"CASE WHEN NOT ({target_date_sql} ~ '{ISO_DATE_PREFIX_PATTERN}') THEN NULL"
+        effective_version_sql = f"CASE WHEN NOT ({date_sql} ~ '{ISO_DATE_PREFIX_PATTERN}') THEN NULL"
         for ver, release_date in sorted_versions:
             effective_version_sql += f" WHEN {target_date_sql} >= '{release_date}' THEN '{ver}'"
         effective_version_sql += " ELSE NULL END"

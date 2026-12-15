@@ -52,6 +52,9 @@ def test_sql_latest_available_exdict(
         (["2024-06", "2024", "2024-08-31T23:59"], "27.0", [True, True, True]),
         (["UNKNOWN", "2010-01-01", ""], "27.1", [True, True, True]),
         (["2016-01-01", "2016-01-01"], "9.1", [False, False]),
+        # 23.0 was released 2020-03-01: a partial date counts as its earliest day, so March 2020 expects 23.0
+        (["2020-03", "2020-03-01", "2020-02", "2020"], "22.1", [False, False, True, True]),
+        (["2020-03", "2020-03-01", "2020-02", "2020"], "23.0", [True, True, True, True]),
     ],
 )
 def test_sql_latest_available_exdict_or_higher(dates, version, expected_result):
