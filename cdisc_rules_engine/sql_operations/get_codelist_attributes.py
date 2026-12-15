@@ -1,5 +1,6 @@
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
+from cdisc_rules_engine.data_service.util import quote_literal_sql
 from cdisc_rules_engine.enums.static_tables import StaticTables
 from cdisc_rules_engine.models.sql_operation_result import SqlOperationResult
 from cdisc_rules_engine.sql_operations.sql_base_operation import SqlBaseOperation
@@ -60,11 +61,9 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
         version_date_col_sql = self.data_service.pgi.schema.get_column_hash(ct_table, "version_date")
         std_type_col_sql = self.data_service.pgi.schema.get_column_hash(ct_table, "standard_type")
 
-        where_clauses = []
-        version_clause, params = self._ct_version_filter(std_type_col_sql, version_date_col_sql)
-        if version_clause:
-            where_clauses.append(version_clause)
+        version_clauses, params = self._ct_version_filter(std_type_col_sql, version_date_col_sql)
 
+        where_clauses = []
         conditions = self.params.ct_conditions
         if conditions:
             for condition in conditions:
@@ -76,17 +75,28 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
                         escaped_value = str(v).replace("'", "''")
                         where_clauses.append(f"{column_sql} = '{escaped_value}'")
 
-        base_query = f"""
-            SELECT DISTINCT {select_col_sql} AS value
-            FROM {ct_table}
-        """
+        query = " UNION ALL ".join(
+            self._distinct_query(select_col_sql, ct_table, [version_clause, *where_clauses])
+            for version_clause in version_clauses or [None]
+        )
 
-        if where_clauses:
-            query = f"{base_query} WHERE {' AND '.join(where_clauses)}"
-        else:
-            query = base_query
+        if params:
+            return SqlOperationResult(query=query, type="collection", subtype="Char", params=params)
+        return SqlOperationResult(query=self._values_query(query), type="collection", subtype="Char")
 
-        return SqlOperationResult(query=query, type="collection", subtype="Char", params=params or None)
+    def _values_query(self, query: str) -> str:
+        self.data_service.pgi.execute_sql(query)
+        values = [row["value"] for row in self.data_service.pgi.fetch_all()]
+        if not values:
+            return self._empty_result_set_query()
+        rows = ", ".join("(NULL)" if value is None else f"({quote_literal_sql(value)})" for value in values)
+        return f"SELECT value FROM (VALUES {rows}) AS t(value)"
+
+    @staticmethod
+    def _distinct_query(select_col_sql: str, ct_table: str, where_clauses: List[Optional[str]]) -> str:
+        clauses = [clause for clause in where_clauses if clause]
+        query = f"SELECT DISTINCT {select_col_sql} AS value FROM {ct_table}"
+        return f"{query} WHERE {' AND '.join(clauses)}" if clauses else query
 
     @staticmethod
     def _condition_column(attribute: str) -> str:
@@ -101,10 +111,10 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
             )
         return column
 
-    def _ct_version_filter(self, std_type_col: str, version_date_col: str) -> Tuple[Optional[str], dict]:
+    def _ct_version_filter(self, std_type_col: str, version_date_col: str) -> Tuple[List[str], dict]:
         """
-        Builds the WHERE clause restricting codelist rows to the CT version(s) in use, plus any
-        query params it needs. CT version precedence:
+        Builds the WHERE clauses restricting codelist rows to the CT version(s) in use, as alternatives
+        of which at most one holds for a record, plus any query params they need. CT version precedence:
         - the version in an operation-referenced column (e.g. TSVCDVER), where populated with a loaded CT package
         - the provided codelists (Library sheet / -ct), or else a literal version given in the operation
         - otherwise all loaded CT packages
@@ -113,9 +123,9 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
         fallback_versions = self.data_service.provided_codelists or (
             None if ct_version_column else self.params.ct_version
         )
-        version_clause = self._version_clause(ct_version_column, fallback_versions, std_type_col, version_date_col)
+        version_clauses = self._version_clauses(ct_version_column, fallback_versions, std_type_col, version_date_col)
         params = {"$ct_version": ct_version_column} if ct_version_column else {}
-        return version_clause, params
+        return version_clauses, params
 
     def _ct_version_column(self) -> Optional[str]:
         ct_version = self.params.ct_version
@@ -125,20 +135,20 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
             return None
         return ct_version
 
-    def _version_clause(
+    def _version_clauses(
         self,
         ct_version_column: Optional[str],
         fallback_versions,
         std_type_col: str,
         version_date_col: str,
-    ) -> Optional[str]:
+    ) -> List[str]:
         fallback_clause = ct_versions_clause(fallback_versions, std_type_col, version_date_col)
         if not ct_version_column:
-            return fallback_clause
+            return [fallback_clause] if fallback_clause else []
         record_version = "TRIM(CAST($ct_version AS TEXT))"
         record_clause = f"{version_date_col} = {record_version}"
         if not fallback_clause:
-            return record_clause
+            return [record_clause]
         # empty record versions, or naming packages missing from the cache, fall back to the provided codelists
         ct_table = StaticTables.IG_CODELIST_TABLE_NAME.value
         loaded_col = self.data_service.pgi.schema.get_column_hash(ct_table, "version_date")
@@ -147,6 +157,9 @@ class SqlGetCodelistAttributesOperation(SqlBaseOperation):
         )
         loaded_versions = sorted(row["version"] for row in self.data_service.pgi.fetch_all())
         if not loaded_versions:
-            return fallback_clause
+            return [fallback_clause]
         known_version = f"{record_version} IN ({', '.join(repr(version) for version in loaded_versions)})"
-        return f"(CASE WHEN {known_version} THEN {record_clause} ELSE {fallback_clause} END)"
+        return [
+            f"({known_version} AND {record_clause})",
+            f"(NOT COALESCE({known_version}, FALSE) AND {fallback_clause})",
+        ]

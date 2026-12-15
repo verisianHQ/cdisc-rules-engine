@@ -74,6 +74,11 @@ class IsContainedByOperator(BaseSqlOperator):
                 return self._do_check_operator(lambda: f"NOT ({target_empty_sql}) AND {target_sql} = {comp_sql}")
             else:
                 comp_sql = self._collection_sql(comparator, lowercase=self.case_insensitive)
+                if var.params:
+                    return self._do_check_operator(
+                        lambda: f"NOT ({target_empty_sql}) AND EXISTS "
+                        f"(SELECT 1 FROM {comp_sql} AS op(value) WHERE op.value = {target_sql})"
+                    )
                 return self._do_check_operator(lambda: f"NOT ({target_empty_sql}) AND {target_sql} IN {comp_sql}")
 
         elif isinstance(comparator, str) and not value_is_literal and self._exists(self.replace_prefix(comparator)):

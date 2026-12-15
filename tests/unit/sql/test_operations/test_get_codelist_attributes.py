@@ -100,6 +100,28 @@ def test_get_codelist_attributes_term_signification(sdtm_standards_context):
     assert_operation_collection(operation, result, ["Signification C", "Signification D"], unsorted=True)
 
 
+def test_get_codelist_attributes_inlines_the_codelist_values(sdtm_standards_context):
+    data_service = PostgresQLDataService.instance(provided_codelists="sdtmct-2020-03-27")
+    setup_codelist_table(data_service)
+    data_service.pgi.insert_data(
+        StaticTables.IG_CODELIST_TABLE_NAME.value,
+        [{"standard_type": "sdtm", "version_date": "2020-03-27", "item_code": "C0", "value": "Crohn's"}],
+    )
+
+    params = SqlOperationParams(
+        domain="dataset",
+        target="column",
+        standards_context=sdtm_standards_context,
+        ct_attribute="Term Signification",
+    )
+
+    operation = SqlGetCodelistAttributesOperation(params, data_service)
+    result = operation.execute()
+
+    assert StaticTables.IG_CODELIST_TABLE_NAME.value not in result.query
+    assert_operation_collection(operation, result, ["Crohn's", "Signification A", "Signification B"], unsorted=True)
+
+
 def setup_data_table_with_version_column(data_service: PostgresQLDataService, table_name: str):
     schema = SqlTableSchema.static(table_name)
     schema.add_column(SqlColumnSchema("studydate", "studydate", "Char"))
@@ -153,6 +175,7 @@ def test_get_codelist_attributes_column_reference_takes_precedence_over_provided
     result = operation.execute()
 
     assert result.params == {"$ct_version": "studydate"}
+    assert "UNION ALL" in result.query
     assert_operation_parameterized_collection(
         operation,
         result,

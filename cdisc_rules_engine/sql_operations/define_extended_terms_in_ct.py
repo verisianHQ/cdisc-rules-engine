@@ -16,7 +16,7 @@ class SqlDefineExtendedTermsInCtOperation(SqlGetCodelistAttributesOperation):
 
     def _execute_operation(self):
         ct_table = StaticTables.IG_CODELIST_TABLE_NAME.value
-        version_clause, params = self._ct_version_filter("lib.standard_type", "lib.version_date")
+        version_clauses, params = self._ct_version_filter("lib.standard_type", "lib.version_date")
 
         ext_value = self._case("ext.value")
         lib_value = self._case("lib.value")
@@ -46,8 +46,8 @@ class SqlDefineExtendedTermsInCtOperation(SqlGetCodelistAttributesOperation):
                 )
             )""",
         ]
-        if version_clause:
-            where_clauses.append(version_clause)
+        if version_clauses:
+            where_clauses.append(f"({' OR '.join(version_clauses)})")
 
         query = f"""
             SELECT DISTINCT CONCAT(ext.name, ' (', ext.codelist_code, '): ', ext.value) AS value

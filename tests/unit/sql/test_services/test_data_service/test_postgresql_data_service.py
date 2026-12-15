@@ -180,3 +180,22 @@ def test_most_recent_cached_ct_package_is_not_added_to_declared_ones(tmp_path):
     populate_codelists.populate_latest_codelist(data_service.pgi, data_service.cache_path, "sdtm")
 
     assert loaded_ct_versions(data_service) == {"1999-01-29"}
+
+
+def test_data_referenced_ct_packages_are_indexed_and_analyzed(sdtm_standards_context, tmp_path):
+    write_ct_package(tmp_path, "1999-01-29", "C111111")
+
+    data_service = PostgresQLDataService.from_list_of_testdatasets(
+        [ts_dataset([("CDISC", "1999-01-29")])], sdtm_standards_context, cache_path=str(tmp_path)
+    )
+
+    data_service.pgi.execute_sql(
+        "SELECT indexdef FROM pg_indexes WHERE tablename = %s", (StaticTables.IG_CODELIST_TABLE_NAME.value,)
+    )
+    index_definitions = [row["indexdef"] for row in data_service.pgi.fetch_all()]
+    assert any(definition.endswith("(version_date, item_code)") for definition in index_definitions)
+
+    data_service.pgi.execute_sql(
+        "SELECT attname FROM pg_stats WHERE tablename = %s", (StaticTables.IG_CODELIST_TABLE_NAME.value,)
+    )
+    assert "item_code" in {row["attname"] for row in data_service.pgi.fetch_all()}
