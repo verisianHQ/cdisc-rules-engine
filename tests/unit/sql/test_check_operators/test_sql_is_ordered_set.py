@@ -79,6 +79,34 @@ is_ordered_set_test_data = [
         False,
         [True, True, True, True],
     ),
+    (
+        {"target": ["3", None, "1"], "groupby": ["A", "A", "A"]},
+        "target",
+        "groupby",
+        False,
+        [True, False, True],
+    ),
+    (
+        {"target": ["2", "1", "1", "2"], "groupby": [None, "", "B", "B"]},
+        "target",
+        "groupby",
+        False,
+        [True, True, True, True],
+    ),
+    (
+        {"target": [1.0, 2.5, 0.5, 3.0], "groupby": ["A", "A", "A", "B"]},
+        "target",
+        "groupby",
+        False,
+        [False, False, False, True],
+    ),
+    (
+        {"target": ["1", "2", "3"], "groupby": ["A", "B", "C"]},
+        "target",
+        "X",
+        True,
+        [True, True, True],
+    ),
 ]
 
 is_not_ordered_set_test_data = [
@@ -130,6 +158,41 @@ is_not_ordered_set_test_data = [
         ["grp1", "grp2"],
         False,
         [True, True, False, False],
+    ),
+    (
+        {"target": ["3", "", "1"], "groupby": ["A", "A", "A"]},
+        "target",
+        "groupby",
+        False,
+        [True, False, True],
+    ),
+    (
+        {"target": ["2", "1", "1", "2"], "groupby": [None, None, "B", "B"]},
+        "target",
+        "groupby",
+        False,
+        [True, True, False, False],
+    ),
+    (
+        {"target": ["2", "10", "9"], "groupby": ["A", "A", "B"]},
+        "target",
+        "groupby",
+        False,
+        [False, False, False],
+    ),
+    (
+        {"target": ["2", "1", "1", "2"], "g1": ["A", "A", "A", "A"], "g2": [None, None, "Y", "Y"]},
+        "target",
+        ["g1", "g2"],
+        False,
+        [True, True, False, False],
+    ),
+    (
+        {"target": ["1", "3", "2"], "groupby": ["A", "B", "C"]},
+        "target",
+        "X",
+        True,
+        [True, True, True],
     ),
 ]
 
