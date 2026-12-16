@@ -13,3 +13,8 @@ class StaticTables(BaseEnum):
     MEDRT_TABLE_NAME = "ex_medrt"
     LOINC_TABLE_NAME = "ex_loinc"
     SNOMED_TABLE_NAME = "ex_snomed"
+
+
+def dictionary_terms_table(table_name: str) -> str:
+    """Indexed table of a dictionary's term names split on ',' and ';'."""
+    return f"{table_name}_terms"

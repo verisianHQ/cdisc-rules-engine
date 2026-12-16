@@ -40,10 +40,11 @@ class ValidExDictCodeReferenceOperator(BaseSqlOperator):
 
         query = f"""
             CASE
-                WHEN {cast_expr} IN (
-                    SELECT {code_expr}
+                WHEN EXISTS (
+                    SELECT 1
                     FROM {self.table_name}
-                    {'WHERE ' + ' AND '.join(filter_conditions) if filter_conditions else ''}
+                    WHERE {code_expr} = {cast_expr}
+                    {'AND ' + ' AND '.join(filter_conditions) if filter_conditions else ''}
                 ) THEN TRUE
                 {whodrug_condition}
                 ELSE FALSE
