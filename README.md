@@ -362,13 +362,13 @@ Run `python core.py validate --help` to see the full list of validation options.
 
 **Display and database**
 
-| Option                         | Description                                                                                                                                                   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-p`, `--progress`             | How to display progress: `bar` (default, e.g. `[████████████--------] 78%`), `percents`, `verbose_output` (prints rules as they are completed) or `disabled`. |
-| `-l`, `--log-level`            | How much the engine logs (see [log levels](#log-levels) below). Disabled by default.                                                                          |
-| `-mem`, `--in-memory-postgres` | Use a temporary database for this run, even if `DATABASE_*` settings are set (see [Choose a database](#4-choose-a-database)).                                 |
-| `-ns`, `--sql-namespace`       | The prefix used for the database tables (default `uid`).                                                                                                      |
-| `-ca`, `--cache`               | Path, relative to the repository, to the cache holding the rules and standards metadata (default `resources/cache`).                                          |
+| Option                         | Description                                                                                                                                                                             |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-p`, `--progress`             | How to display progress: `bar` (default, e.g. `[████████████--------] 78%`), `percents`, [`json`](#json-progress), `verbose_output` (prints rules as they are completed) or `disabled`. |
+| `-l`, `--log-level`            | How much the engine logs (see [log levels](#log-levels) below). Disabled by default.                                                                                                    |
+| `-mem`, `--in-memory-postgres` | Use a temporary database for this run, even if `DATABASE_*` settings are set (see [Choose a database](#4-choose-a-database)).                                                           |
+| `-ns`, `--sql-namespace`       | The prefix used for the database tables (default `uid`).                                                                                                                                |
+| `-ca`, `--cache`               | Path, relative to the repository, to the cache holding the rules and standards metadata (default `resources/cache`).                                                                    |
 
 #### Log levels
 
@@ -378,6 +378,23 @@ Run `python core.py validate --help` to see the full list of validation options.
 - `error` - Display only error logs
 - `critical` - Display only critical error logs
 - `disabled` - Disable engine logs (default)
+
+#### JSON progress
+
+`-p json` prints one JSON object per line to standard output for programs that show the engine's progress. Logs go to standard error. Each phase starts with `phase_start`, sends a `progress` event as each item finishes, and ends with `phase_end`. The phases, in order, are `load_dictionaries`, `load_codelists`, `load_datasets`, `validation` and `reporting`. A phase with nothing to do may be left out, or appear with a `total` of 0. `reporting` covers the XLSX report only. A final `summary` event replaces the closing text lines.
+
+```
+{"type": "phase_start", "phase": "load_datasets", "total": 2}
+{"type": "progress", "phase": "load_datasets", "current": 1, "total": 2, "percent": 50, "item": "ae.xpt"}
+{"type": "progress", "phase": "load_datasets", "current": 2, "total": 2, "percent": 100, "item": "dm.xpt"}
+{"type": "phase_end", "phase": "load_datasets"}
+{"type": "phase_start", "phase": "validation", "total": 338}
+{"type": "progress", "phase": "validation", "current": 1, "total": 338, "percent": 0, "item": "CORE-000001"}
+...
+{"type": "progress", "phase": "reporting", "current": 5, "total": 5, "percent": 100, "item": "Saving workbook to disk"}
+{"type": "phase_end", "phase": "reporting"}
+{"type": "summary", "validation_seconds": 0.7, "report_seconds": 0.2, "output": "CORE-Report-2026-12-10T10-00-00", "missing_inputs_summary": null}
+```
 
 [↑ Back to top](#contents)
 

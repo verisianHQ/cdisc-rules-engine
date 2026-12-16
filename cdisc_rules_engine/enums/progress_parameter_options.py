@@ -6,3 +6,4 @@ class ProgressParameterOptions(BaseEnum):
     PERCENTS = "percents"
     DISABLED = "disabled"
     VERBOSE_OUTPUT = "verbose_output"
+    JSON = "json"

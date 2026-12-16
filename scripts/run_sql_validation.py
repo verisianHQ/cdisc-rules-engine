@@ -35,6 +35,7 @@ from cdisc_rules_engine.sql_rules_engine import SQLRulesEngine
 from cdisc_rules_engine.standards.base_standards_context import BaseStandardsContext
 from cdisc_rules_engine.standards.standards_factory import StandardsFactory
 from cdisc_rules_engine.utilities.ingestion_progress import get_ingestion_progress_reporter
+from cdisc_rules_engine.utilities.json_progress import write_json_event
 from cdisc_rules_engine.utilities.report_progress import get_report_progress_reporter
 from cdisc_rules_engine.utilities.rule_progress import get_rule_progress_reporter
 from cdisc_rules_engine.utilities.rule_required_inputs import (
@@ -254,8 +255,17 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
             progress_reporter=get_report_progress_reporter(args.progress),
         )
     report_elapsed = time.time() - report_start
-    print(f"Validation took {elapsed_time:.1f}s, report generation took {report_elapsed:.1f}s")
     missing_inputs_summary = get_missing_inputs_summary(missing_inputs_by_rule)
+    if args.progress == ProgressParameterOptions.JSON.value:
+        write_json_event(
+            type="summary",
+            validation_seconds=round(elapsed_time, 3),
+            report_seconds=round(report_elapsed, 3),
+            output=args.output,
+            missing_inputs_summary=missing_inputs_summary or None,
+        )
+        return
+    print(f"Validation took {elapsed_time:.1f}s, report generation took {report_elapsed:.1f}s")
     if missing_inputs_summary:
         print(missing_inputs_summary)
     print(f"Output: {args.output}")

@@ -4,7 +4,15 @@ from typing import Optional
 
 import click
 
+from cdisc_rules_engine.enums.base_enum import BaseEnum
 from cdisc_rules_engine.enums.progress_parameter_options import ProgressParameterOptions
+from cdisc_rules_engine.utilities.json_progress import JsonPhaseProgress
+
+
+class IngestionPhase(BaseEnum):
+    DICTIONARIES = "load_dictionaries"
+    CODELISTS = "load_codelists"
+    DATASETS = "load_datasets"
 
 
 class IngestionProgressReporter(ABC):
@@ -13,7 +21,7 @@ class IngestionProgressReporter(ABC):
     """
 
     @abstractmethod
-    def start(self, total_files: int, total_bytes: int):
+    def start(self, total_files: int, total_bytes: int, phase: IngestionPhase):
         pass
 
     @abstractmethod
@@ -41,7 +49,7 @@ class IngestionProgressReporter(ABC):
 
 
 class DisabledIngestionProgressReporter(IngestionProgressReporter):
-    def start(self, total_files: int, total_bytes: int):
+    def start(self, total_files: int, total_bytes: int, phase: IngestionPhase):
         self._bar = None
         self._total_rows_estimate = 0
         self._rows_loaded = 0
@@ -72,7 +80,7 @@ class PercentIngestionProgressReporter(IngestionProgressReporter):
         self._total_files = 0
         self._current_file = 0
 
-    def start(self, total_files: int, total_bytes: int):
+    def start(self, total_files: int, total_bytes: int, phase: IngestionPhase):
         self._total_files = total_files
         self._current_file = 0
 
@@ -101,6 +109,34 @@ class PercentIngestionProgressReporter(IngestionProgressReporter):
         pass
 
 
+class JsonIngestionProgressReporter(IngestionProgressReporter):
+    def __init__(self, output_stream=None):
+        self._progress = JsonPhaseProgress(output_stream)
+        self._file_name = None
+
+    def start(self, total_files: int, total_bytes: int, phase: IngestionPhase):
+        self._progress.start(phase.value, total_files)
+
+    def start_file(
+        self,
+        file_index: int,
+        total_files: int,
+        file_name: str,
+        file_bytes: int,
+        total_rows: Optional[int],
+    ):
+        self._file_name = file_name
+
+    def report_chunk(self, rows: int):
+        pass
+
+    def end_file(self, rows: int):
+        self._progress.advance(self._file_name)
+
+    def finish(self):
+        self._progress.finish()
+
+
 class ClickIngestionProgressBar(IngestionProgressReporter):
     def __init__(self, label: str = "Loading datasets", output=None):
         self._label = label
@@ -109,7 +145,7 @@ class ClickIngestionProgressBar(IngestionProgressReporter):
         self._total_rows_estimate = 0
         self._rows_loaded = 0
 
-    def start(self, total_files: int, total_bytes: int):
+    def start(self, total_files: int, total_bytes: int, phase: IngestionPhase):
         pass
 
     def start_file(
@@ -164,6 +200,8 @@ def get_ingestion_progress_reporter(progress_option: str) -> IngestionProgressRe
         return DisabledIngestionProgressReporter()
     if progress_option == ProgressParameterOptions.PERCENTS.value:
         return PercentIngestionProgressReporter()
+    if progress_option == ProgressParameterOptions.JSON.value:
+        return JsonIngestionProgressReporter()
     if progress_option == ProgressParameterOptions.VERBOSE_OUTPUT.value:
         return DisabledIngestionProgressReporter()
     return ClickIngestionProgressBar()

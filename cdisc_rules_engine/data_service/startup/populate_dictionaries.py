@@ -10,6 +10,7 @@ from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
 from cdisc_rules_engine.models.sql_external_dictionaries_container import SqlExternalDictionariesContainer
 from cdisc_rules_engine.utilities.ingestion_progress import (
     DisabledIngestionProgressReporter,
+    IngestionPhase,
     IngestionProgressReporter,
 )
 
@@ -93,7 +94,7 @@ def populate_dictionaries(
     reporter = progress_reporter or DisabledIngestionProgressReporter()
     implemented = external_dictionaries.get_all_implemented_reader_classes()
     total_bytes = sum(_path_size(external_dictionaries.get_dictionary_path(dt)) for dt in implemented)
-    reporter.start(total_files=len(implemented), total_bytes=total_bytes)
+    reporter.start(total_files=len(implemented), total_bytes=total_bytes, phase=IngestionPhase.DICTIONARIES)
 
     try:
         for file_index, (dictionary_type, reader) in enumerate(implemented.items()):
