@@ -37,6 +37,12 @@ def safe_numeric_cast_sql(value_sql: str) -> str:
         END"""
 
 
+def float_tolerant_numeric_sql(value_sql: str) -> str:
+    # Whole numbers stay exact; only fractions are rounded to 15 digits
+    n = safe_numeric_cast_sql(value_sql)
+    return f"(CASE WHEN {n} = TRUNC({n}) THEN {n} ELSE CAST(CAST({n} AS DOUBLE PRECISION) AS NUMERIC) END)"
+
+
 def numeric_aware_equals_sql(left_sql: str, right_sql: str) -> str:
     """
     Compare two SQL expressions for equality, preferring a numeric comparison when both

@@ -1,3 +1,4 @@
+from cdisc_rules_engine.exceptions.custom_exceptions import DomainNotFoundError
 from cdisc_rules_engine.models.sql_operation_result import SqlOperationResult
 from cdisc_rules_engine.sql_operations.sql_base_operation import SqlBaseOperation
 from typing import List
@@ -27,6 +28,8 @@ class SqlGetParentModelColumnOrderOperation(SqlBaseOperation):
 
             return variable_names_list
 
+        except DomainNotFoundError:
+            raise
         except Exception as e:
             # If the metadata retrieval fails, the rule can't run, so throwing error
             raise Exception(f"Metadata retrieval failed due to error: {str(e)}")

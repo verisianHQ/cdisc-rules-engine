@@ -1,3 +1,9 @@
+from cdisc_rules_engine.data_service.util import (
+    float_tolerant_numeric_sql,
+    numeric_aware_equals_sql,
+    quote_literal_sql,
+)
+
 from .base_sql_operator import BaseSqlOperator
 
 
@@ -72,15 +78,12 @@ class EqualToOperator(BaseSqlOperator):
         target = self._sql(original_target, lowercase=case_insensitive)
         comparator = self._sql(original_comparator, lowercase=case_insensitive, value_is_literal=value_is_literal)
 
-        if type_insensitive:
-            target = (
-                self._safe_numeric_cast_sql(target) if type_insensitive == "numeric" else f"""CAST({target} AS TEXT)"""
-            )
-            comparator = (
-                self._safe_numeric_cast_sql(comparator)
-                if type_insensitive == "numeric"
-                else f"""CAST({comparator} AS TEXT)"""
-            )
+        if type_insensitive == "numeric":
+            target = float_tolerant_numeric_sql(target)
+            comparator = float_tolerant_numeric_sql(comparator)
+        elif type_insensitive:
+            target = f"""CAST({target} AS TEXT)"""
+            comparator = f"""CAST({comparator} AS TEXT)"""
 
         if original_target not in self.operation_variables and not self._exists(original_target):
             target = "NULL"
@@ -122,29 +125,23 @@ class EqualToOperator(BaseSqlOperator):
         that row against. The way we handle that in SQL is by finding out all of the
         columns that could be referenced (the DISTINCT values of the pivot column),
         and then generating a CASE statement that checks each of those values.
+
+        On a relational child merged onto its parents (CO, SUPP--, RELREC), the column a
+        row names is read from the parent named by its RDOMAIN (e.g. QS.VISITNUM), not
+        the bare name, which belongs to the child or to whichever parent was joined first.
         """
         target_col = self._column_sql(original_target, lowercase=case_insensitive, alias=True)
-        pivot_col = self._column_sql(pivot_column, alias=False)
+        branches = self._referenced_columns(self._column_sql(pivot_column, alias=False))
 
-        if type_insensitive:
-            target_col = (
-                self._safe_numeric_cast_sql(target_col)
-                if type_insensitive == "numeric"
-                else f"""CAST({target_col} AS TEXT)"""
-            )
+        def equals_sql(c):
+            if type_insensitive == "numeric":
+                return f"{float_tolerant_numeric_sql(target_col)} = {float_tolerant_numeric_sql(c)}"
+            if type_insensitive:
+                return numeric_aware_equals_sql(target_col, c)
+            return f"{target_col} = {c}"
 
-        # Find all of the values of the pivot column -> all columns to compare against
-        self.sql_data_service.pgi.execute_sql(f"SELECT DISTINCT {pivot_col} col FROM {self._table_sql()};")
-        comparison_values = self.sql_data_service.pgi.fetch_all()
-        comparison_values = [item["col"].lower() for item in comparison_values]
-        comparison_values = filter(self._exists, comparison_values)
-
-        # This builds up the case statement for a simple column comparison
         def single_comparison_sql(original_c):
             c = self._column_sql(original_c, lowercase=case_insensitive, alias=True)
-
-            if type_insensitive:
-                c = self._safe_numeric_cast_sql(c) if type_insensitive == "numeric" else f"""CAST({c} AS TEXT)"""
 
             if invert:
                 return f"""CASE
@@ -152,7 +149,7 @@ class EqualToOperator(BaseSqlOperator):
                             THEN {self._is_empty_sql(original_c)}
                         WHEN {self._is_empty_sql(original_c)}
                             THEN TRUE
-                        ELSE {target_col} != {c}
+                        ELSE NOT ({equals_sql(c)})
                     END"""
             else:
                 return f"""CASE
@@ -160,18 +157,34 @@ class EqualToOperator(BaseSqlOperator):
                             THEN FALSE
                         WHEN {self._is_empty_sql(original_c)}
                             THEN FALSE
-                        ELSE {target_col} = {c}
+                        ELSE {equals_sql(c)}
                     END"""
 
         def sql():
-            sql = "CASE "
-            # Build a CASE statement for each possible column
-            for c in comparison_values:
-                sql += f"WHEN LOWER({pivot_col}) = '{c.lower()}' THEN ({single_comparison_sql(c)}) "
-            sql += "ELSE FALSE END"
-            # Getting SQL syntax errors if comparison_values is empty, so catching here and returning False
-            if sql == "CASE ELSE FALSE END":
-                sql = "CASE WHEN 1=1 THEN FALSE END"
-            return sql
+            if not branches:
+                return "FALSE"
+            whens = " ".join(f"WHEN {condition} THEN ({single_comparison_sql(c)})" for condition, c in branches.items())
+            return f"CASE {whens} ELSE FALSE END"
 
         return self._do_check_operator(sql)
+
+    def _referenced_columns(self, pivot_col: str) -> dict:
+        """The column each row's pivot value names, keyed by the condition selecting those rows, most specific first."""
+        rdomain_col = self._column_sql("rdomain", alias=False) if self._exists("rdomain") else None
+        select = f"{pivot_col} AS col" + (f", {rdomain_col} AS rdomain" if rdomain_col else "")
+        self.sql_data_service.pgi.execute_sql(f"SELECT DISTINCT {select} FROM {self._table_sql()};")
+        rows = [row for row in self.sql_data_service.pgi.fetch_all() if row["col"]]
+
+        branches = {}
+        for row in rows:
+            column, rdomain = row["col"].lower(), (row.get("rdomain") or "").lower()
+            if rdomain and self._exists(f"{rdomain}.{column}"):
+                condition = (
+                    f"LOWER({rdomain_col}) = {quote_literal_sql(rdomain)} "
+                    f"AND LOWER({pivot_col}) = {quote_literal_sql(column)}"
+                )
+                branches[condition] = f"{rdomain}.{column}"
+        for column in sorted({row["col"].lower() for row in rows}):
+            if self._exists(column):
+                branches[f"LOWER({pivot_col}) = {quote_literal_sql(column)}"] = column
+        return branches

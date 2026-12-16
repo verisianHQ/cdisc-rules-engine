@@ -18,6 +18,7 @@ from cdisc_rules_engine.data_service.startup.populate_codelists import (
     populate_referenced_codelists,
     add_extensible_terms,
 )
+from cdisc_rules_engine.enums.static_tables import StaticTables
 from cdisc_rules_engine.data_service.startup.populate_standards import (
     populate_standards,
 )
@@ -277,3 +278,7 @@ class PostgresQLDataService:
         for version_var, version_dates in version_dates_by_column.items():
             populate_referenced_codelists(self.pgi, self.cache_path, ct_type, version_dates, version_var)
         populate_latest_codelist(self.pgi, self.cache_path, ct_type)
+        codelist_table = StaticTables.IG_CODELIST_TABLE_NAME.value
+        if self.pgi.schema.get_table(codelist_table):
+            self.pgi.create_index(codelist_table, ["version_date", "item_code"])
+            self.pgi.execute_sql(f"ANALYZE {codelist_table}")

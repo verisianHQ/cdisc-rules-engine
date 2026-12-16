@@ -85,7 +85,9 @@ class BaseStandardsContext(ABC):
         """
         pass
 
-    def _do_join_merge(self, ds: PostgresQLDataService, original: str, merge_spec: dict) -> str:
+    def _do_join_merge(
+        self, ds: PostgresQLDataService, original: str, merge_spec: dict, unique_right: bool = False
+    ) -> str:
         """
         Perform a join merge operation on the datasets.
         """
@@ -106,6 +108,7 @@ class BaseStandardsContext(ABC):
             pivot_left=pivot_left,
             pivot_right=pivot_right,
             type=join_type.upper(),
+            unique_right=unique_right,
         )
 
         return joined_schema.name

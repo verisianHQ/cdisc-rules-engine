@@ -140,6 +140,55 @@ def test_is_not_contained_by(data, comparator, value_is_literal, expected_result
     assert_series_equals(result, ~pd.Series(expected_result))
 
 
+@pytest.mark.parametrize(
+    "operator,targets,expected_result",
+    [
+        ("is_contained_by", ["A", "C", "C", ""], [True, False, True, False]),
+        ("is_contained_by_case_insensitive", ["a", "c", "c", ""], [True, False, True, False]),
+        ("is_not_contained_by", ["A", "C", "C", ""], [False, True, False, True]),
+    ],
+)
+def test_contained_by_per_record_collection(operator, targets, expected_result):
+    extra_vars = {
+        "$version_codes": SqlOperationResult(
+            query="SELECT value FROM (VALUES ('V1', 'A'), ('V1', 'B'), ('V2', 'C')) AS t(version, value) "
+            "WHERE version = $version",
+            type="collection",
+            subtype="Char",
+            params={"$version": "version"},
+        )
+    }
+    sql_ops = create_sql_operators(
+        {"target": targets, "version": ["V1", "V1", "V2", "V1"]}, extra_operation_variables=extra_vars
+    )
+    result = getattr(sql_ops, operator)({"target": "target", "comparator": "$version_codes", "value_is_literal": False})
+    assert_series_equals(result, expected_result)
+
+
+@pytest.mark.parametrize(
+    "operator,expected_result",
+    [
+        ("is_contained_by", [True, False, False]),
+        ("is_not_contained_by", [False, True, True]),
+    ],
+)
+def test_contained_by_per_record_collection_with_a_null_value(operator, expected_result):
+    extra_vars = {
+        "$version_codes": SqlOperationResult(
+            query="SELECT value FROM (VALUES ('V1', 'A'), ('V1', NULL), ('V2', NULL)) AS t(version, value) "
+            "WHERE version = $version",
+            type="collection",
+            subtype="Char",
+            params={"$version": "version"},
+        )
+    }
+    sql_ops = create_sql_operators(
+        {"target": ["A", "B", "C"], "version": ["V1", "V1", "V2"]}, extra_operation_variables=extra_vars
+    )
+    result = getattr(sql_ops, operator)({"target": "target", "comparator": "$version_codes", "value_is_literal": False})
+    assert_series_equals(result, expected_result)
+
+
 CONTAINS_CASE_INSENSITIVE_TEST_DATA = [
     (
         {"target": ["LBseq", "AEseq", "A"], "VAR2": ["lb", "AE", "a"]},
@@ -499,3 +548,30 @@ def test_sql_contains_all_collection_target_list_comparator():
         {"target": "$collection_abc", "comparator": ["A", "B", "D"], "value_is_literal": True}
     )
     assert_series_equals(result, [False])
+
+
+@pytest.mark.parametrize(
+    "comparator,expected_result",
+    [
+        (["C1", "C2"], [True, False, False, False, True]),
+        ("$codes", [True, False, False, False, True]),
+    ],
+)
+def test_is_contained_by_checks_each_define_coded_code(comparator, expected_result):
+    sql_ops = create_sql_operators(
+        {"define_variable_codelist_coded_codes": ["C1,C2", "C1,C3", "", None, "C2"]},
+        extra_operation_variables={
+            "$codes": SqlOperationResult(
+                query="SELECT value FROM (VALUES ('C1'), ('C2')) AS t(value)", type="collection", subtype="Char"
+            )
+        },
+    )
+    check = {
+        "target": "define_variable_codelist_coded_codes",
+        "comparator": comparator,
+        "value_is_literal": isinstance(comparator, list),
+    }
+    contained = sql_ops.is_contained_by(check)
+    not_contained = sql_ops.is_not_contained_by(check)
+    assert_series_equals(contained, expected_result)
+    assert_series_equals(not_contained, [not v for v in expected_result])
