@@ -2,7 +2,7 @@ name: Rule Regression
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
   issue_comment:
     types: [created]
 
@@ -21,7 +21,10 @@ env:
 
 jobs:
   prompt:
-    if: github.event_name == 'pull_request_target'
+    # A retarget arrives as `edited` with the head SHA unchanged, so re-evaluate it; ignore title/body edits.
+    if: >-
+      github.event_name == 'pull_request_target'
+      && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-latest
     steps:
       - name: Set required status and ask which suite to run
@@ -39,6 +42,14 @@ jobs:
             gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=success -f context="$STATUS_CONTEXT" \
               -f description="No engine changes, regression not needed" >/dev/null
             exit 0
+          fi
+          if [[ "$ACTION" == "reopened" || "$ACTION" == "ready_for_review" ]]; then
+            # Keep a completed run's success on this SHA; a failed read falls back to pending.
+            current=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/status" \
+              --jq ".statuses[] | select(.context == \"$STATUS_CONTEXT\" and .state == \"success\") | .description" || true)
+            if grep -q "regression completed" <<<"$current"; then
+              exit 0
+            fi
           fi
           gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=pending -f context="$STATUS_CONTEXT" \
             -f description="Required: comment /regression sdtm or /regression adam" >/dev/null
@@ -290,9 +301,6 @@ jobs:
           HEAD_SHA: ${{ needs.parse.outputs.head_sha }}
           STANDARD: ${{ needs.parse.outputs.standard }}
         run: |
-          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=failure -f context="$STATUS_CONTEXT" \
-            -f description="${STANDARD^^} regression run did not complete" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
           failed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --paginate --jq '
             .jobs[]
             | select(.conclusion == "failure" or .conclusion == "cancelled")
@@ -301,3 +309,15 @@ jobs:
           gh pr comment "$PR_NUMBER" --body "**${STANDARD^^}** regression run did not complete. See the [run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for details.
 
           ${failed}"
+
+      - name: Mark regression check failed
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.parse.outputs.head_sha }}
+          STANDARD: ${{ needs.parse.outputs.standard }}
+        run: |
+          gh api "repos/$GH_REPO/statuses/$HEAD_SHA" -f state=failure -f context="$STATUS_CONTEXT" \
+            -f description="${STANDARD^^} regression run did not complete" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
