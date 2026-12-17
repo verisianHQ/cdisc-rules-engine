@@ -1,8 +1,14 @@
+import pytest
+
 from cdisc_rules_engine.compiler.compiler import RuleQueryCompiler
 from cdisc_rules_engine.constants.metadata_columns import TOTAL_COUNT_COLUMN
 from cdisc_rules_engine.data_service.merges.join import SqlJoinMerge
 from cdisc_rules_engine.data_service.postgresql_data_service import PostgresQLDataService
+from cdisc_rules_engine.data_service.startup.populate_codelists import codelist_schema
+from cdisc_rules_engine.enums.static_tables import StaticTables
+from cdisc_rules_engine.models.dictionaries.dictionary_types import DictionaryTypes
 from cdisc_rules_engine.models.rule_conditions.condition_composite_factory import ConditionCompositeFactory
+from cdisc_rules_engine.models.sql_external_dictionaries_container import SqlExternalDictionariesContainer
 from cdisc_rules_engine.standards.default_standards_context import DefaultStandardsContext
 
 
@@ -93,3 +99,70 @@ def test_unique_right_join_only_checks_the_first_right_row():
     ds.pgi.execute_sql(compiled.sql)
 
     assert [row[joined.get_column_hash("USUBJID")] for row in ds.pgi.fetch_all()] == ["U2"]
+
+
+VALID = {
+    "CODE": "A01AA",
+    "DRUG": "DUMMYDRUGNAMEA",
+    "LEVEL": "DUMMYALEVEL4",
+    "CODELIST": "C66741",
+    "STARTDT": "2025-11-02",
+    "DICTVER": "28.1",
+    "PIVOT": "DRUG",
+}
+INVALID = {
+    "CODE": "X",
+    "DRUG": "X",
+    "LEVEL": "X",
+    "CODELIST": "X",
+    "STARTDT": "2026-03-01",
+    "DICTVER": "28.1",
+    "PIVOT": "DICTVER",
+}
+
+
+@pytest.mark.parametrize(
+    "operator, value",
+    [
+        ("equal_to", {"target": "DRUG", "comparator": "PIVOT", "value_is_reference": True}),
+        ("is_extensible_codelist_code", {"target": "CODELIST"}),
+        ("is_valid_whodrug_code_reference", {"target": "CODE"}),
+        ("is_valid_whodrug_term_reference", {"target": "DRUG"}),
+        ("is_valid_whodrug_level_reference", {"target": "LEVEL"}),
+        ("is_valid_whodrug_code_term_pair", {"target": "CODE", "comparator": "DRUG"}),
+        (
+            "is_latest_available_external_dictionary_version",
+            {"target": "STARTDT", "version": "DICTVER", "external_dictionary_type": "meddra"},
+        ),
+    ],
+)
+def test_a_column_in_both_datasets_is_read_from_the_left_row(operator, value):
+    ds = PostgresQLDataService.instance(
+        external_dictionaries=SqlExternalDictionariesContainer(
+            {DictionaryTypes.WHODRUG.value: "tests/resources/dictionaries/whodrug"}
+        )
+    )
+    ds.pgi.create_table(codelist_schema())
+    ds.pgi.insert_data(
+        StaticTables.IG_CODELIST_TABLE_NAME.value,
+        [{"standard_type": "sdtm", "version_date": "2024-03-29", "codelist_code": "C66741", "extensible": "Yes"}],
+    )
+
+    def add(name, rows, **columns):
+        columns |= {"VISITNUM": [1, 2], **{column: [row[column] for row in rows] for column in VALID}}
+        return PostgresQLDataService.add_test_dataset(ds, name, columns, DefaultStandardsContext())
+
+    ae = add("ae", [VALID, INVALID], USUBJID=["U1", "U2"])
+    joined = _join(ds, ae, add("tv", [INVALID, VALID]))
+    rule = {
+        "conditions": ConditionCompositeFactory.get_condition_composite(
+            {"all": [{"operator": operator, "value": value}]}
+        ),
+        "output_variables": ["USUBJID"],
+        "sensitivity": "Record",
+    }
+    compiled = RuleQueryCompiler(rule, ds, ds.get_dataset_metadata("ae"), joined.name).compile()
+    ds.pgi.execute_sql(compiled.sql)
+
+    assert "EXISTS (SELECT 1 FROM" in compiled.sql
+    assert [row[joined.get_column_hash("USUBJID")] for row in ds.pgi.fetch_all()] == ["U1"]
