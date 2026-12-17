@@ -33,6 +33,7 @@ from cdisc_rules_engine.utilities.utils import (
     generate_report_filename,
     get_rules_cache_key,
 )
+from scripts.compare_runtime_analysis import compare_runtime_analysis
 from scripts.list_dataset_metadata_handler import list_dataset_metadata_handler
 from scripts.run_sql_validation import run_sql_validation
 from scripts.run_validation import run_validation
@@ -74,6 +75,21 @@ def validate_encoding(_ctx, _param, value):
         is_text = False
     if not is_text:
         raise click.BadParameter(f"Unsupported encoding '{value}' (e.g. utf-8, cp932, shift_jis, latin-1).")
+    return value
+
+
+# characters Windows doesn't allow in file names; '/' and '\' would also point to another folder
+FORBIDDEN_TAG_CHARACTERS = '<>:"/\\|?*'
+
+
+def validate_custom_run_tag(_ctx, _param, value: Optional[str]) -> Optional[str]:
+    # the tag goes into file names, so it must be valid in a file name on any OS, checked before any rule runs
+    if value is not None and (
+        not value.strip() or any(char in FORBIDDEN_TAG_CHARACTERS or ord(char) < 32 for char in value)
+    ):
+        raise click.BadParameter(
+            f"must be non-empty and can't contain control characters or any of {' '.join(FORBIDDEN_TAG_CHARACTERS)}"
+        )
     return value
 
 
@@ -158,8 +174,18 @@ def cli():
 @click.option(
     "-o",
     "--output",
-    default=generate_report_filename(datetime.now().isoformat()),
+    default=None,
     help="Report output file destination",
+)
+@click.option(
+    "-crt",
+    "--custom-run-tag",
+    default=None,
+    callback=validate_custom_run_tag,
+    help=(
+        "Tag to add to the run's default output file names, "
+        "e.g. 'mStudy1' gives CORE-Report_mStudy1_<timestamp>. Ignored when --output is given."
+    ),
 )
 @click.option(
     "-of",
@@ -292,6 +318,16 @@ def cli():
         "saying how many there were in total. SQL engine only."
     ),
 )
+@click.option(
+    "-ra",
+    "--runtime-analysis",
+    is_flag=True,
+    default=False,
+    help=(
+        "Write each rule's execution time, in milliseconds, to a CSV file next to the report, "
+        "named <report>.runtime.csv. Compare two of these files with the compare-runtime-analysis command."
+    ),
+)
 @click.pass_context
 def validate(  # noqa: C901
     ctx,
@@ -332,6 +368,8 @@ def validate(  # noqa: C901
     in_memory_postgres: bool,
     collapse_duplicate_issues: bool,
     max_errors_per_dataset: int,
+    custom_run_tag: Optional[str],
+    runtime_analysis: bool,
 ):
     """
     Validate data using CDISC Rules Engine
@@ -379,6 +417,13 @@ def validate(  # noqa: C901
     if rules and exclude_rules:
         logger.error("Arguments --rules and --exclude-rules cannot be used together")
         ctx.exit(1)
+
+    if output is None:
+        output = generate_report_filename(datetime.now().isoformat(), custom_run_tag)
+    elif custom_run_tag:
+        logger.warning("Argument --custom-run-tag is ignored when --output is given")
+    # named after the report, so it is stored next to it and carries the same tag and timestamp
+    runtime_analysis_path = f"{output}.runtime.csv" if runtime_analysis else None
 
     cache_path: str = os.path.join(os.path.dirname(__file__), cache)
 
@@ -483,6 +528,7 @@ def validate(  # noqa: C901
         collapse_duplicate_issues,
         max_errors_per_dataset,
         exclude_rules,
+        runtime_analysis_path,
     )
     if sql_engine:
         try:
@@ -910,6 +956,7 @@ cli.add_command(list_rule_sets)
 cli.add_command(list_dataset_metadata)
 cli.add_command(version)
 cli.add_command(list_ct)
+cli.add_command(compare_runtime_analysis)
 
 if __name__ == "__main__":
     freeze_support()

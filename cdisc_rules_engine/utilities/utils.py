@@ -286,8 +286,10 @@ def extract_file_name_from_path_string(path: str) -> str:
     return os.path.split(path)[-1]
 
 
-def generate_report_filename(generation_time: str) -> str:
+def generate_report_filename(generation_time: str, run_tag: str = None) -> str:
     timestamp = datetime.fromisoformat(generation_time).replace(microsecond=0).isoformat().replace(":", "-")
+    if run_tag:
+        return f"CORE-Report_{run_tag}_{timestamp}"
     return f"CORE-Report-{timestamp}"
 
 

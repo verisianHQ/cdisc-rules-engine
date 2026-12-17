@@ -45,6 +45,7 @@ from cdisc_rules_engine.utilities.rule_required_inputs import (
     get_supplied_inputs,
     is_not_applicable,
 )
+from cdisc_rules_engine.utilities.runtime_analysis import write_runtime_analysis
 from cdisc_rules_engine.utilities.sql_rule_processor import SQLRuleProcessor
 from scripts.script_utils import (
     get_library_metadata_from_cache,
@@ -210,6 +211,7 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
         data_service.define_xml_path, data_service.stf_file_path, data_service.dictionary_metadata.keys()
     )
     missing_inputs_by_rule = {}
+    rule_runtimes = {}  # CORE ID -> ms; the rule loaders never return an ID twice
 
     # instantiate logger in each child process to maintain log level
     # initializer = partial(initialize_logger, engine_logger.disabled, engine_logger._logger.level)
@@ -231,7 +233,10 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
             data_service.pgi.reset_connections()
             rule_progress_reporter.start_rule(rule.get("core_id"), rule_index, len(rules))
             missing_inputs = get_missing_inputs(rule, supplied_inputs)
+            # only the rule itself is timed, not the connection reset above
+            rule_start = time.perf_counter()
             result = sql_validate_single_rule(engine, args, rule, missing_inputs)
+            rule_runtimes[rule.get("core_id")] = (time.perf_counter() - rule_start) * 1000
             # count the rule only if a dataset in its scope was reported as not applicable
             if missing_inputs and any(is_not_applicable(entry) for entry in result.results):
                 missing_inputs_by_rule[rule.get("core_id")] = missing_inputs
@@ -255,6 +260,8 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
             progress_reporter=get_report_progress_reporter(args.progress),
         )
     report_elapsed = time.time() - report_start
+    if args.runtime_analysis_path:
+        write_runtime_analysis(args.runtime_analysis_path, rule_runtimes)
     missing_inputs_summary = get_missing_inputs_summary(missing_inputs_by_rule)
     if args.progress == ProgressParameterOptions.JSON.value:
         write_json_event(
@@ -262,6 +269,7 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
             validation_seconds=round(elapsed_time, 3),
             report_seconds=round(report_elapsed, 3),
             output=args.output,
+            runtime_analysis=args.runtime_analysis_path,
             missing_inputs_summary=missing_inputs_summary or None,
         )
         return
@@ -269,6 +277,8 @@ def _run_sql_validation(args: Validation_args, in_memory_postgres: bool, signals
     if missing_inputs_summary:
         print(missing_inputs_summary)
     print(f"Output: {args.output}")
+    if args.runtime_analysis_path:
+        print(f"Runtime analysis: {args.runtime_analysis_path}")
 
 
 # TODO: fix this one first
