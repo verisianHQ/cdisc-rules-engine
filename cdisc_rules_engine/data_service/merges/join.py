@@ -27,7 +27,7 @@ def _key_condition(left: SqlColumnSchema, right: SqlColumnSchema, left_sql: str,
     return numeric_aware_equals_sql(left_sql, right_sql)
 
 
-@dataclass(frozen=True)
+@dataclass
 class JoinSource:
     """What an INNER join view was built from, so a rule can check its right table with EXISTS instead of the view."""
 
@@ -35,6 +35,7 @@ class JoinSource:
     right: SqlTableSchema
     keys: Tuple[Tuple[SqlColumnSchema, SqlColumnSchema], ...]
     right_columns: Tuple[Tuple[str, str], ...]
+    rows_read: bool = False  # a rule has read the view's joined rows
 
     def right_relation(self) -> str:
         """
@@ -115,12 +116,9 @@ class SqlJoinMerge:
 
         existing = pgi.schema.get_table(name)
         if existing is not None:
-            # rules check a join_source join with EXISTS so storing it would build the join they avoid
-            if existing.hash != stored_hash:
-                view_hash = existing.hash
-                SqlJoinMerge._store(pgi, existing, f"SELECT * FROM {view_hash}", stored_hash)
-                # anything already built on the view reads the table from now on
-                pgi.execute_sql(f"CREATE OR REPLACE VIEW {view_hash} AS SELECT * FROM {stored_hash}")
+            # rules check a join_source join with EXISTS, so it is stored only once they read its rows
+            if existing.join_source is None:
+                SqlJoinMerge._store_view(pgi, existing)
             return existing
 
         # Build the new schema
@@ -157,6 +155,30 @@ class SqlJoinMerge:
         pgi.schema.add_table(schema)
 
         return schema
+
+    @staticmethod
+    def note_rule_read(pgi: PostgresQLInterface, schema: SqlTableSchema, sql: str) -> None:
+        """
+        A rule is about to run sql on schema. A join view its sql reads, which a rule has read before,
+        is stored so the rules after don't build the join again.
+        """
+        while schema.join_source is not None:
+            join = schema.join_source
+            if schema.hash in sql:
+                if join.rows_read:
+                    SqlJoinMerge._store_view(pgi, schema)
+                join.rows_read = True
+            schema = join.left
+
+    @staticmethod
+    def _store_view(pgi: PostgresQLInterface, schema: SqlTableSchema) -> None:
+        stored_hash = SqlTableSchema.derived(f"{schema.name}_stored", pgi).hash
+        if schema.hash == stored_hash:
+            return
+        view_hash = schema.hash
+        SqlJoinMerge._store(pgi, schema, f"SELECT * FROM {view_hash}", stored_hash)
+        # anything already built on the view reads the table from now on
+        pgi.execute_sql(f"CREATE OR REPLACE VIEW {view_hash} AS SELECT * FROM {stored_hash}")
 
     @staticmethod
     def _store(pgi: PostgresQLInterface, schema: SqlTableSchema, body: str, table_hash: str) -> None:

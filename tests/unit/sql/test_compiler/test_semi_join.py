@@ -10,6 +10,7 @@ from cdisc_rules_engine.enums.static_tables import StaticTables
 from cdisc_rules_engine.models.dictionaries.dictionary_types import DictionaryTypes
 from cdisc_rules_engine.models.rule_conditions.condition_composite_factory import ConditionCompositeFactory
 from cdisc_rules_engine.models.sql_external_dictionaries_container import SqlExternalDictionariesContainer
+from cdisc_rules_engine.sql_rules_engine import SQLRulesEngine
 from cdisc_rules_engine.standards.default_standards_context import DefaultStandardsContext
 
 
@@ -105,21 +106,43 @@ def test_grouped_rule_reads_the_joined_rows():
     assert sorted(row[joined.get_column_hash("USUBJID")] for row in rows) == ["U1", "U2"]
 
 
-def test_reused_inner_join_is_stored_and_still_checked_with_exists():
+def _relkind(ds, table_hash):
+    ds.pgi.execute_sql(f"SELECT relkind FROM pg_class WHERE relname = '{table_hash}'")
+    return ds.pgi.fetch_one()["relkind"]
+
+
+def test_reused_inner_join_stays_a_view():
     ds, ae, tv = _datasets()
     joined = _join(ds, ae, tv)
     view_hash = joined.hash
 
     assert _join(ds, ae, tv) is joined
+    assert joined.hash == view_hash
+    assert _relkind(ds, view_hash) == "v"
+
+
+def test_an_inner_join_is_stored_once_a_second_rule_reads_its_rows():
+    ds, ae, tv = _datasets()
+    joined = _join(ds, ae, tv)
+    view_hash = joined.hash
+    engine = SQLRulesEngine(ds, DefaultStandardsContext())
+
+    def run(**rule):
+        results = engine.execute_rule(_visitdy_rule(**rule), ds.get_dataset_metadata("ae"), joined.name)
+        return sorted(error["USUBJID"] for result in results for error in result["errors"])
+
+    grouped = {"sensitivity": "Group", "grouping_variables": ["USUBJID"]}
+    assert run() == run() == run(**grouped) == ["U1", "U2"]
+    assert joined.hash == view_hash
+
+    assert run(**grouped) == ["U1", "U2"]
     assert joined.hash != view_hash
-    ds.pgi.execute_sql(f"SELECT relkind FROM pg_class WHERE relname = '{joined.hash}'")
-    assert ds.pgi.fetch_one()["relkind"] == "r"
+    assert _relkind(ds, joined.hash) == "r"
+    assert run(**grouped) == run() == ["U1", "U2"]
 
     compiled = RuleQueryCompiler(_visitdy_rule(), ds, ds.get_dataset_metadata("ae"), joined.name).compile()
-    ds.pgi.execute_sql(compiled.sql)
     assert "EXISTS" in compiled.sql
     assert joined.hash not in compiled.sql
-    assert sorted(row[joined.get_column_hash("USUBJID")] for row in ds.pgi.fetch_all()) == ["U1", "U2"]
 
 
 def test_left_join_rule_keeps_joined_rows():

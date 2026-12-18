@@ -10,6 +10,7 @@ from cdisc_rules_engine.compiler.compiler import CompiledQuery, RuleQueryCompile
 from cdisc_rules_engine.compiler.conditions import ConditionCompiler
 from cdisc_rules_engine.compiler.sources import rule_source
 from cdisc_rules_engine.constants.rule_constants import MAX_ERRORS_PER_DATASET
+from cdisc_rules_engine.data_service.merges.join import SqlJoinMerge
 from cdisc_rules_engine.data_service.postgresql_data_service import (
     PostgresQLDataService,
 )
@@ -297,6 +298,7 @@ class SQLRulesEngine:
         real error in one of the checks.
         """
         compiled = compiler.compile()
+        SqlJoinMerge.note_rule_read(self.data_service.pgi, compiler.schema, compiled.sql)
         try:
             return compiled, self._fetch(compiled.sql)
         except PostgresError as error:
