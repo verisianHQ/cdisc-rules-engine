@@ -17,12 +17,13 @@ Huzzah, memory savings!
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from cdisc_rules_engine.compiler.conditions import CO, CompiledConditions, ConditionCompiler
 from cdisc_rules_engine.compiler.targets import get_target_columns
 from cdisc_rules_engine.constants.metadata_columns import DATASET_NAME, SOURCE_DS, SOURCE_ROW_NUMBER, TOTAL_COUNT_COLUMN
 from cdisc_rules_engine.constants.rule_constants import MAX_ERRORS_PER_DATASET
+from cdisc_rules_engine.data_service.merges.join import RIGHT_ID, RIGHT_ORDER, JoinSource
 from cdisc_rules_engine.data_service.util import quote_literal_sql
 from cdisc_rules_engine.enums.sensitivity import Sensitivity
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
@@ -30,6 +31,10 @@ from cdisc_rules_engine.models.sql_operation_result import SqlOperationResult
 
 FILTER_BY_DATASET = "filter_by_dataset"
 REPORTED = "reported"  # stops us from re-selecting already reported rows
+SEMI = "semi"
+RIGHT = "joined_right"
+FIRST_RIGHT = "first_right"
+LEFT_ID = "__left_id"
 PART_ROW_COLUMN = "__part_row"
 SUMMARY_SENSITIVITIES = {Sensitivity.DATASET.value, Sensitivity.STUDY.value}
 ROW_SENSITIVITIES = {Sensitivity.RECORD.value, Sensitivity.GROUP.value, None}
@@ -85,13 +90,20 @@ class RuleQueryCompiler:
         ]
         inlined = operation_outputs if inline_outputs else []
 
-        select = ", ".join(self._select_columns(target_columns, operation_outputs))
-        sql = self._with_operation_outputs(self._query(select, conditions), inlined)
+        columns = self._select_hashes(target_columns, operation_outputs)
+        semi_join = self._semi_join(conditions)
+        if semi_join is None:
+            query = self._joined_query(conditions, columns)
+        else:
+            join, where = semi_join
+            query = self._semi_join_query(join, where, columns)
+
+        sql = self._with_operation_outputs(query, inlined)
         return CompiledQuery(sql, self.schema, conditions, target_columns, inlined)
 
     # --- SELECT list ---------------------------------------------------------------------
 
-    def _select_columns(self, target_columns: Dict[str, bool], operation_outputs: List[str]) -> List[str]:
+    def _select_hashes(self, target_columns: Dict[str, bool], operation_outputs: List[str]) -> List[str]:
         wanted = [
             "usubjid",
             f"{self.domain}SEQ",
@@ -108,31 +120,58 @@ class RuleQueryCompiler:
                 for column in (self.operation_variables[name].params or {}).values()
             ],
         ]
-        select = [f"{CO}.id AS id"]
-        seen = {"id"}
+        hashes = []
         for column in wanted:
             column_hash = self.schema.get_column_hash(column)
             # missing columns are just skipped
             # the handler reports them as "Not in dataset"
-            if column_hash and column_hash not in seen:
-                seen.add(column_hash)
-                select.append(f'{CO}.{column_hash} AS "{column_hash}"')
-        return select
+            if column_hash and column_hash != "id" and column_hash not in hashes:
+                hashes.append(column_hash)
+        return hashes
+
+    def _joined_query(self, conditions: CompiledConditions, columns: List[str]) -> str:
+        select = _select(columns)
+        source = conditions.from_clause(self.schema.hash)
+        return self._query(select, source, conditions.where)
+
+    def _semi_join(self, conditions: CompiledConditions) -> Optional[Tuple[JoinSource, str]]:
+        """The INNER join to check with EXISTS and the checks rewritten onto its right table, or None."""
+        join = self.schema.join_source
+        if join is None or conditions.derived_columns or conditions.joins:
+            return None
+        if self.rule.get("sensitivity") == Sensitivity.GROUP.value and self._grouping_variables():
+            return None
+        if _realiases_source(conditions.where):
+            return None
+
+        where = _right_side(conditions.where, join)
+        if _mentions_right_columns(where, join):
+            return None
+        return join, where
+
+    def _semi_join_query(self, join: JoinSource, where: str, columns: List[str]) -> str:
+        right_hashes = {joined for _, joined in join.right_columns}
+        left_columns = [column for column in columns if column not in right_hashes]
+        reported_right = [(column, joined) for column, joined in join.right_columns if joined in columns]
+
+        exists = f"EXISTS ({_failing_right_rows(join, where, '1')})"
+        query = self._query(_select(left_columns), f"{join.left.hash} {CO}", exists)
+        if not reported_right:
+            return query
+        return _with_right_values(query, join, where, reported_right)
 
     # --- sensitivity ---------------------------------------------------------------------
 
-    def _query(self, select: str, conditions: CompiledConditions) -> str:
+    def _query(self, select: str, source: str, where: str) -> str:
         sensitivity = self.rule.get("sensitivity")
-        source = conditions.from_clause(self.schema.hash)
-
         if sensitivity in SUMMARY_SENSITIVITIES:
-            return self._summary_query(select, source, conditions.where)
+            return self._summary_query(select, source, where)
         if sensitivity == Sensitivity.GROUP.value and self._grouping_variables():
-            return self._group_query(select, source, conditions.where)
+            return self._group_query(select, source, where)
         if sensitivity not in ROW_SENSITIVITIES:
             raise ValueError(f"Invalid sensitivity value: {sensitivity}")
         # Record and Group with no grouping variables, which behaves like Record
-        return self._capped(select, source, conditions.where, CO)
+        return self._capped(select, source, where, CO)
 
     def _summary_query(self, select: str, source: str, where: str) -> str:
         """Dataset / Study: one error so just the first failing row."""
@@ -281,6 +320,55 @@ class RuleQueryCompiler:
         for placeholder, column in sorted((result.params or {}).items(), key=lambda item: -len(item[0])):
             query = query.replace(placeholder, self._reported_column_sql(column))
         return query
+
+
+def _select(columns: List[str]) -> str:
+    return ", ".join([f"{CO}.id AS id", *(f'{CO}.{column} AS "{column}"' for column in columns)])
+
+
+def _right_side(where: str, join: JoinSource) -> str:
+    """Point the checks' right columns at join.right_relation(), which keeps their join view names."""
+    for _, joined in join.right_columns:
+        where = re.sub(rf"\b{CO}\.{re.escape(joined)}\b", f"{RIGHT}.{joined}", where)
+    return where
+
+
+def _realiases_source(where: str) -> bool:
+    """A check aliasing its own table co (with or without AS): only a column read, co.<column>, is the source."""
+    without_literals = re.sub(r"'(?:[^']|'')*'", "''", where)  # e.g. RDOMAIN = 'CO' is a value, not the alias
+    return re.search(rf"\b{CO}\b(?!\.)", without_literals, re.IGNORECASE) is not None
+
+
+def _mentions_right_columns(where: str, join: JoinSource) -> bool:
+    """A right column _right_side didn't rewrite, e.g. one read unqualified in a subquery over the join view."""
+    return any(re.search(rf"(?<!\b{RIGHT}\.){re.escape(joined)}", where) for _, joined in join.right_columns)
+
+
+def _failing_right_rows(join: JoinSource, where: str, select: str) -> str:
+    return f"SELECT {select} FROM {join.right_relation()} {RIGHT} WHERE {join.on(CO, RIGHT)} AND ({where})"
+
+
+def _with_right_values(query: str, join: JoinSource, where: str, right_columns: List[Tuple[str, str]]) -> str:
+    """
+    The right values of each reported row's first failing right row.
+    One join over the reported rows, as a LATERAL ... LIMIT 1 per row scans the whole right table each time.
+    The checks are re-run where only the left row (co) and the right row are in scope: the reported rows' columns
+    share the left columns' names, so an unqualified column would be ambiguous next to them.
+    """
+    values = ", ".join(f'{RIGHT}.{joined} AS "{joined}"' for _, joined in right_columns)
+    reported = ", ".join(f'{FIRST_RIGHT}."{joined}"' for _, joined in right_columns)
+    first_right = (
+        f"SELECT DISTINCT ON ({CO}.id) {CO}.id AS {LEFT_ID}, {values} FROM {join.left.hash} {CO} "
+        f"JOIN {join.right_relation()} {RIGHT} ON {join.on(CO, RIGHT)} AND ({where}) "
+        f"WHERE {CO}.id IN (SELECT id FROM {SEMI}) "
+        f"ORDER BY {CO}.id, {RIGHT}.{RIGHT_ORDER}, {RIGHT}.{RIGHT_ID}"
+    )
+    return (
+        f"WITH {SEMI} AS MATERIALIZED ({query}) "
+        f"SELECT {SEMI}.*, {reported} FROM {SEMI} "
+        f"JOIN ({first_right}) {FIRST_RIGHT} ON {FIRST_RIGHT}.{LEFT_ID} = {SEMI}.id "
+        f"ORDER BY {SEMI}.id"
+    )
 
 
 def _first_per_group(select_sql: str, source: str, where: str, keys: List[str]) -> str:

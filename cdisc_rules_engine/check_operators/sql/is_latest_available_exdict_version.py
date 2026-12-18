@@ -64,7 +64,7 @@ class IsLatestAvailableExDictVersionOperator(BaseSqlOperator):
             if version in self.operation_variables:
                 version_sql = self._process_constant_operation_variable(version)
             elif self._exists(version):
-                version_sql = self.replace_prefix(version.lower())
+                version_sql = self._column_sql(version)
         else:
             version_sql = self._handle_string_constant(version, lowercase=False)
 
@@ -74,7 +74,7 @@ class IsLatestAvailableExDictVersionOperator(BaseSqlOperator):
         if not version_mapping:
             raise Exception(f"Unsupported external dictionary type: {external_dictionary_type}")
 
-        date_sql = f'LEFT(TRIM(CAST({self._column_sql(target, alias=False)} AS TEXT)), 10) COLLATE "C"'
+        date_sql = f'LEFT(TRIM(CAST({self._column_sql(target)} AS TEXT)), 10) COLLATE "C"'
         # A partial date is padded to its earliest day: 2020 -> 2020-01-01, 2020-03 -> 2020-03-01
         target_date_sql = f"({date_sql} || RIGHT('-01-01', 10 - LENGTH({date_sql})))"
 

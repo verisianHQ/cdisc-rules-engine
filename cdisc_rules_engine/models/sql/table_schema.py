@@ -6,6 +6,7 @@ from cdisc_rules_engine.models.dataset_metadata2 import DatasetMetadata2
 from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
 
 if TYPE_CHECKING:
+    from cdisc_rules_engine.data_service.merges.join import JoinSource
     from cdisc_rules_engine.data_service.sql_interface import PostgresQLInterface
 
 
@@ -17,6 +18,7 @@ class SqlTableSchema:
         self.hash = hash
         self._columns: OrderedDict[str, SqlColumnSchema] = OrderedDict()
         self.source = source
+        self.join_source: Optional["JoinSource"] = None
 
         id_column = SqlColumnSchema(name="id", hash="id", type="Num")
         self.add_column(id_column)

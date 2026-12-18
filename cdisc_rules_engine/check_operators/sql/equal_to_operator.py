@@ -4,7 +4,7 @@ from cdisc_rules_engine.data_service.util import (
     quote_literal_sql,
 )
 
-from .base_sql_operator import BaseSqlOperator
+from .base_sql_operator import CHECK_OPERATOR_TABLE_ALIAS, BaseSqlOperator
 
 
 class EqualToOperator(BaseSqlOperator):
@@ -131,7 +131,7 @@ class EqualToOperator(BaseSqlOperator):
         the bare name, which belongs to the child or to whichever parent was joined first.
         """
         target_col = self._column_sql(original_target, lowercase=case_insensitive, alias=True)
-        branches = self._referenced_columns(self._column_sql(pivot_column, alias=False))
+        branches = self._referenced_columns(self._column_sql(pivot_column))
 
         def equals_sql(c):
             if type_insensitive == "numeric":
@@ -170,9 +170,11 @@ class EqualToOperator(BaseSqlOperator):
 
     def _referenced_columns(self, pivot_col: str) -> dict:
         """The column each row's pivot value names, keyed by the condition selecting those rows, most specific first."""
-        rdomain_col = self._column_sql("rdomain", alias=False) if self._exists("rdomain") else None
+        rdomain_col = self._column_sql("rdomain") if self._exists("rdomain") else None
         select = f"{pivot_col} AS col" + (f", {rdomain_col} AS rdomain" if rdomain_col else "")
-        self.sql_data_service.pgi.execute_sql(f"SELECT DISTINCT {select} FROM {self._table_sql()};")
+        self.sql_data_service.pgi.execute_sql(
+            f"SELECT DISTINCT {select} FROM {self._table_sql()} {CHECK_OPERATOR_TABLE_ALIAS};"
+        )
         rows = [row for row in self.sql_data_service.pgi.fetch_all() if row["col"]]
 
         branches = {}

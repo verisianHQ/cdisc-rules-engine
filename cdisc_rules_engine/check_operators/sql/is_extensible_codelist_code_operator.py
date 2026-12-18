@@ -11,7 +11,7 @@ class IsExtensibleCodelistCodeOperator(BaseSqlOperator):
 
         if isinstance(target, str) and self._exists(target):
             target_column = self.replace_prefix(target).lower()
-            target_sql = self._column_sql(target_column, alias=False, null_return=True)
+            target_sql = self._column_sql(target_column, null_return=True)
         elif isinstance(target, str) and target in self.operation_variables:
             target_op = self.operation_variables[target]
             if target_op.type == "constant":
