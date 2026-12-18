@@ -12,13 +12,14 @@ from cdisc_rules_engine.models.sql_external_dictionaries_container import SqlExt
 from cdisc_rules_engine.standards.default_standards_context import DefaultStandardsContext
 
 
-def _visitdy_rule():
+def _visitdy_rule(**rule):
     return {
         "conditions": ConditionCompositeFactory.get_condition_composite(
             {"all": [{"operator": "not_equal_to", "value": {"target": "VISITDY", "comparator": "TV.VISITDY"}}]}
         ),
         "output_variables": ["VISITDY", "TV.VISITDY"],
         "sensitivity": "Record",
+        **rule,
     }
 
 
@@ -51,10 +52,10 @@ def _join(ds, ae, tv, join_type="INNER"):
     )
 
 
-def _setup(join_type):
+def _setup(join_type, **rule):
     ds, ae, tv = _datasets()
     joined = _join(ds, ae, tv, join_type)
-    compiled = RuleQueryCompiler(_visitdy_rule(), ds, ds.get_dataset_metadata("ae"), joined.name).compile()
+    compiled = RuleQueryCompiler(_visitdy_rule(**rule), ds, ds.get_dataset_metadata("ae"), joined.name).compile()
     ds.pgi.execute_sql(compiled.sql)
     return joined, compiled, ds.pgi.fetch_all()
 
@@ -70,6 +71,21 @@ def test_inner_join_rule_reports_each_left_row_once():
     assert by_subject["U1"][tv_visitdy] == 3
     assert by_subject["U2"][tv_visitdy] == 1
     assert all(row[TOTAL_COUNT_COLUMN] == 2 for row in rows)
+
+
+def test_dataset_rule_reports_the_first_failing_row_with_its_right_values():
+    joined, compiled, rows = _setup("INNER", sensitivity="Dataset")
+
+    assert "EXISTS" in compiled.sql
+    usubjid, tv_visitdy = joined.get_column_hash("USUBJID"), joined.get_column_hash("TV.VISITDY")
+    assert [(row[usubjid], row[tv_visitdy]) for row in rows] == [("U1", 3)]
+
+
+def test_grouped_rule_reads_the_joined_rows():
+    joined, compiled, rows = _setup("INNER", sensitivity="Group", grouping_variables=["USUBJID"])
+
+    assert "EXISTS" not in compiled.sql
+    assert sorted(row[joined.get_column_hash("USUBJID")] for row in rows) == ["U1", "U2"]
 
 
 def test_reused_inner_join_stays_a_view():
@@ -116,7 +132,7 @@ INVALID = {
     "LEVEL": "X",
     "CODELIST": "X",
     "STARTDT": "2026-03-01",
-    "DICTVER": "28.1",
+    "DICTVER": "20.0",
     "PIVOT": "DICTVER",
 }
 

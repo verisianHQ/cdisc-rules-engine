@@ -17,12 +17,13 @@ Huzzah, memory savings!
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from cdisc_rules_engine.compiler.conditions import CO, CompiledConditions, ConditionCompiler
 from cdisc_rules_engine.compiler.targets import get_target_columns
 from cdisc_rules_engine.constants.metadata_columns import DATASET_NAME, SOURCE_DS, SOURCE_ROW_NUMBER, TOTAL_COUNT_COLUMN
 from cdisc_rules_engine.constants.rule_constants import MAX_ERRORS_PER_DATASET
+from cdisc_rules_engine.data_service.merges.join import JoinSource
 from cdisc_rules_engine.data_service.util import quote_literal_sql
 from cdisc_rules_engine.enums.sensitivity import Sensitivity
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
@@ -31,6 +32,7 @@ from cdisc_rules_engine.models.sql_operation_result import SqlOperationResult
 FILTER_BY_DATASET = "filter_by_dataset"
 REPORTED = "reported"  # stops us from re-selecting already reported rows
 SEMI = "semi"
+RIGHT = "joined_right"
 PART_ROW_COLUMN = "__part_row"
 SUMMARY_SENSITIVITIES = {Sensitivity.DATASET.value, Sensitivity.STUDY.value}
 ROW_SENSITIVITIES = {Sensitivity.RECORD.value, Sensitivity.GROUP.value, None}
@@ -87,11 +89,12 @@ class RuleQueryCompiler:
         inlined = operation_outputs if inline_outputs else []
 
         columns = self._select_hashes(target_columns, operation_outputs)
-        join = self._semi_join(conditions)
-        if join is None:
+        semi_join = self._semi_join(conditions)
+        if semi_join is None:
             query = self._joined_query(conditions, columns)
         else:
-            query = self._semi_join_query(join, conditions.where, columns)
+            join, where = semi_join
+            query = self._semi_join_query(join, where, columns)
 
         sql = self._with_operation_outputs(query, inlined)
         return CompiledQuery(sql, self.schema, conditions, target_columns, inlined)
@@ -129,40 +132,31 @@ class RuleQueryCompiler:
         source = conditions.from_clause(self.schema.hash)
         return self._query(select, source, conditions.where)
 
-    def _semi_join(self, conditions: CompiledConditions):
+    def _semi_join(self, conditions: CompiledConditions) -> Optional[Tuple[JoinSource, str]]:
+        """The INNER join to check with EXISTS and the checks rewritten onto its right table, or None."""
         join = self.schema.join_source
-        if join is None:
+        if join is None or conditions.derived_columns or conditions.joins:
             return None
-        if conditions.derived_columns or conditions.joins:
+        if self.rule.get("sensitivity") == Sensitivity.GROUP.value and self._grouping_variables():
             return None
-
-        is_grouped = self.rule.get("sensitivity") == Sensitivity.GROUP.value
-        if is_grouped and self._grouping_variables():
-            return None
-
         if _realiases_source(conditions.where):
             return None
 
         where = _right_side(conditions.where, join)
         if _mentions_right_columns(where, join):
             return None
-        return join
+        return join, where
 
-    def _semi_join_query(self, join, where: str, columns: List[str]) -> str:
-        where = _right_side(where, join)
+    def _semi_join_query(self, join: JoinSource, where: str, columns: List[str]) -> str:
         right_hashes = {joined for _, joined in join.right_columns}
-
         left_columns = [column for column in columns if column not in right_hashes]
-        right_columns = [(column, joined) for column, joined in join.right_columns if joined in columns]
+        reported_right = [(column, joined) for column, joined in join.right_columns if joined in columns]
 
-        select = _select(left_columns)
-        source = f"{join.left.hash} {CO}"
         exists = f"EXISTS ({_failing_right_rows(join, where, '1')})"
-        query = self._query(select, source, exists)
-
-        if not right_columns:
+        query = self._query(_select(left_columns), f"{join.left.hash} {CO}", exists)
+        if not reported_right:
             return query
-        return _with_right_values(query, join, where, right_columns)
+        return _with_right_values(query, join, where, reported_right)
 
     # --- sensitivity ---------------------------------------------------------------------
 
@@ -327,16 +321,12 @@ class RuleQueryCompiler:
 
 
 def _select(columns: List[str]) -> str:
-    items = [f"{CO}.id AS id"]
-    for column in columns:
-        items.append(f'{CO}.{column} AS "{column}"')
-    return ", ".join(items)
+    return ", ".join([f"{CO}.id AS id", *(f'{CO}.{column} AS "{column}"' for column in columns)])
 
 
-def _right_side(where: str, join) -> str:
+def _right_side(where: str, join: JoinSource) -> str:
     for column, joined in join.right_columns:
-        pattern = rf"\b{CO}\.{re.escape(joined)}\b"
-        where = re.sub(pattern, f"r.{column}", where)
+        where = re.sub(rf"\b{CO}\.{re.escape(joined)}\b", f"{RIGHT}.{column}", where)
     return where
 
 
@@ -344,24 +334,18 @@ def _realiases_source(where: str) -> bool:
     return re.search(rf"\bAS\s+{CO}\b", where, re.IGNORECASE) is not None
 
 
-def _mentions_right_columns(where: str, join) -> bool:
-    for _, joined in join.right_columns:
-        if joined in where:
-            return True
-    return False
+def _mentions_right_columns(where: str, join: JoinSource) -> bool:
+    return any(joined in where for _, joined in join.right_columns)
 
 
-def _failing_right_rows(join, where: str, select: str) -> str:
-    keys = join.on(CO, "r")
-    return f"SELECT {select} FROM {join.right.hash} r WHERE {keys} AND ({where})"
+def _failing_right_rows(join: JoinSource, where: str, select: str) -> str:
+    return f"SELECT {select} FROM {join.right.hash} {RIGHT} WHERE {join.on(CO, RIGHT)} AND ({where})"
 
 
-def _with_right_values(query: str, join, where: str, right_columns: List[tuple]) -> str:
-    values = []
-    for column, joined in right_columns:
-        values.append(f'r.{column} AS "{joined}"')
-    first_failing = _failing_right_rows(join, where, ", ".join(values)) + " ORDER BY r.source_row_number, r.id LIMIT 1"
-
+def _with_right_values(query: str, join: JoinSource, where: str, right_columns: List[Tuple[str, str]]) -> str:
+    values = ", ".join(f'{RIGHT}.{column} AS "{joined}"' for column, joined in right_columns)
+    first_failing = f"{_failing_right_rows(join, where, values)} ORDER BY {RIGHT}.source_row_number, {RIGHT}.id LIMIT 1"
+    # the checks read the reported row's columns, so it is joined back for the LATERAL to see them
     return (
         f"SELECT {SEMI}.*, matched.* FROM ({query}) {SEMI} "
         f"JOIN {join.left.hash} {CO} ON {CO}.id = {SEMI}.id "

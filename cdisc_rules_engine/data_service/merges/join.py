@@ -24,7 +24,7 @@ def _key_condition(left: SqlColumnSchema, right: SqlColumnSchema, left_alias: st
 
 @dataclass(frozen=True)
 class JoinSource:
-    """What an INNER join view was built from meaning a rule can check its right side with EXISTS instead."""
+    """What an INNER join view was built from, so a rule can check its right table with EXISTS instead of the view."""
 
     left: SqlTableSchema
     right: SqlTableSchema
@@ -32,10 +32,9 @@ class JoinSource:
     right_columns: Tuple[Tuple[str, str], ...]
 
     def on(self, left_alias: str, right_alias: str) -> str:
-        conditions = []
-        for left_column, right_column in self.keys:
-            conditions.append(_key_condition(left_column, right_column, left_alias, right_alias))
-        return " AND ".join(conditions)
+        return " AND ".join(
+            _key_condition(left_key, right_key, left_alias, right_alias) for left_key, right_key in self.keys
+        )
 
 
 class SqlJoinMerge:
