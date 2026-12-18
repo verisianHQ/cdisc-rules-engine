@@ -1,6 +1,7 @@
 import pytest
 
-from cdisc_rules_engine.compiler.compiler import RuleQueryCompiler
+from cdisc_rules_engine.check_operators.sql.base_sql_operator import BaseSqlOperator
+from cdisc_rules_engine.compiler.compiler import RuleQueryCompiler, _realiases_source
 from cdisc_rules_engine.constants.metadata_columns import TOTAL_COUNT_COLUMN
 from cdisc_rules_engine.data_service.merges.join import SqlJoinMerge
 from cdisc_rules_engine.data_service.postgresql_data_service import PostgresQLDataService
@@ -73,6 +74,22 @@ def test_inner_join_rule_reports_each_left_row_once():
     assert all(row[TOTAL_COUNT_COLUMN] == 2 for row in rows)
 
 
+def test_unqualified_left_columns_report_the_first_failing_right_values(monkeypatch):
+    # left columns unqualified, right ones (TV.--) as co.<hash> so the rule still takes the EXISTS path
+    column_sql = BaseSqlOperator._column_sql
+    monkeypatch.setattr(
+        BaseSqlOperator,
+        "_column_sql",
+        lambda self, column, **kwargs: column_sql(self, column, **kwargs | {"alias": "." in column}),
+    )
+    joined, compiled, rows = _setup("INNER")
+
+    assert "EXISTS" in compiled.sql
+    tv_visitdy = joined.get_column_hash("TV.VISITDY")
+    by_subject = {row[joined.get_column_hash("USUBJID")]: row[tv_visitdy] for row in rows}
+    assert by_subject == {"U1": 3, "U2": 1}
+
+
 def test_dataset_rule_reports_the_first_failing_row_with_its_right_values():
     joined, compiled, rows = _setup("INNER", sensitivity="Dataset")
 
@@ -88,15 +105,21 @@ def test_grouped_rule_reads_the_joined_rows():
     assert sorted(row[joined.get_column_hash("USUBJID")] for row in rows) == ["U1", "U2"]
 
 
-def test_reused_inner_join_stays_a_view():
+def test_reused_inner_join_is_stored_and_still_checked_with_exists():
     ds, ae, tv = _datasets()
     joined = _join(ds, ae, tv)
     view_hash = joined.hash
 
     assert _join(ds, ae, tv) is joined
-    assert joined.hash == view_hash
-    ds.pgi.execute_sql(f"SELECT relkind FROM pg_class WHERE relname = '{view_hash}'")
-    assert ds.pgi.fetch_one()["relkind"] == "v"
+    assert joined.hash != view_hash
+    ds.pgi.execute_sql(f"SELECT relkind FROM pg_class WHERE relname = '{joined.hash}'")
+    assert ds.pgi.fetch_one()["relkind"] == "r"
+
+    compiled = RuleQueryCompiler(_visitdy_rule(), ds, ds.get_dataset_metadata("ae"), joined.name).compile()
+    ds.pgi.execute_sql(compiled.sql)
+    assert "EXISTS" in compiled.sql
+    assert joined.hash not in compiled.sql
+    assert sorted(row[joined.get_column_hash("USUBJID")] for row in ds.pgi.fetch_all()) == ["U1", "U2"]
 
 
 def test_left_join_rule_keeps_joined_rows():
@@ -152,7 +175,17 @@ INVALID = {
         ),
     ],
 )
-def test_a_column_in_both_datasets_is_read_from_the_left_row(operator, value):
+@pytest.mark.parametrize("qualified", [True, False], ids=["co_qualified", "unqualified"])
+def test_a_column_in_both_datasets_is_read_from_the_left_row(operator, value, qualified, monkeypatch):
+    if not qualified:
+        # an operator that leaves its column unqualified must still read the left row, not the right one
+        column_sql = BaseSqlOperator._column_sql
+        monkeypatch.setattr(
+            BaseSqlOperator,
+            "_column_sql",
+            lambda self, column, **kwargs: column_sql(self, column, **kwargs | {"alias": False}),
+        )
+
     ds = PostgresQLDataService.instance(
         external_dictionaries=SqlExternalDictionariesContainer(
             {DictionaryTypes.WHODRUG.value: "tests/resources/dictionaries/whodrug"}
@@ -182,3 +215,20 @@ def test_a_column_in_both_datasets_is_read_from_the_left_row(operator, value):
 
     assert "EXISTS (SELECT 1 FROM" in compiled.sql
     assert [row[joined.get_column_hash("USUBJID")] for row in ds.pgi.fetch_all()] == ["U1"]
+
+
+@pytest.mark.parametrize(
+    "where, realiased",
+    [
+        ("co.drug <> co.pivot", False),
+        ("co.drug IN (SELECT co.drug FROM view AS co)", True),
+        ("co.drug IN (SELECT co.drug FROM view co)", True),
+        ("co.drug IN (SELECT co.drug FROM (SELECT * FROM view) co)", True),
+        ("EXISTS (SELECT 1 FROM view v JOIN other CO ON CO.id = v.id)", True),
+        ("co.drug IN (SELECT drug FROM view WHERE company = 'x')", False),
+        ("LOWER(co.rdomain) = 'co' AND co.domain <> 'CO'", False),
+        ("co.coval = 'it''s co'", False),
+    ],
+)
+def test_a_check_aliasing_its_own_table_co_reads_the_joined_rows(where, realiased):
+    assert _realiases_source(where) is realiased

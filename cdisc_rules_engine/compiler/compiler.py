@@ -23,7 +23,7 @@ from cdisc_rules_engine.compiler.conditions import CO, CompiledConditions, Condi
 from cdisc_rules_engine.compiler.targets import get_target_columns
 from cdisc_rules_engine.constants.metadata_columns import DATASET_NAME, SOURCE_DS, SOURCE_ROW_NUMBER, TOTAL_COUNT_COLUMN
 from cdisc_rules_engine.constants.rule_constants import MAX_ERRORS_PER_DATASET
-from cdisc_rules_engine.data_service.merges.join import JoinSource
+from cdisc_rules_engine.data_service.merges.join import RIGHT_ID, RIGHT_ORDER, JoinSource
 from cdisc_rules_engine.data_service.util import quote_literal_sql
 from cdisc_rules_engine.enums.sensitivity import Sensitivity
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
@@ -33,6 +33,8 @@ FILTER_BY_DATASET = "filter_by_dataset"
 REPORTED = "reported"  # stops us from re-selecting already reported rows
 SEMI = "semi"
 RIGHT = "joined_right"
+FIRST_RIGHT = "first_right"
+LEFT_ID = "__left_id"
 PART_ROW_COLUMN = "__part_row"
 SUMMARY_SENSITIVITIES = {Sensitivity.DATASET.value, Sensitivity.STUDY.value}
 ROW_SENSITIVITIES = {Sensitivity.RECORD.value, Sensitivity.GROUP.value, None}
@@ -325,31 +327,46 @@ def _select(columns: List[str]) -> str:
 
 
 def _right_side(where: str, join: JoinSource) -> str:
-    for column, joined in join.right_columns:
-        where = re.sub(rf"\b{CO}\.{re.escape(joined)}\b", f"{RIGHT}.{column}", where)
+    """Point the checks' right columns at join.right_relation(), which keeps their join view names."""
+    for _, joined in join.right_columns:
+        where = re.sub(rf"\b{CO}\.{re.escape(joined)}\b", f"{RIGHT}.{joined}", where)
     return where
 
 
 def _realiases_source(where: str) -> bool:
-    return re.search(rf"\bAS\s+{CO}\b", where, re.IGNORECASE) is not None
+    """A check aliasing its own table co (with or without AS): only a column read, co.<column>, is the source."""
+    without_literals = re.sub(r"'(?:[^']|'')*'", "''", where)  # e.g. RDOMAIN = 'CO' is a value, not the alias
+    return re.search(rf"\b{CO}\b(?!\.)", without_literals, re.IGNORECASE) is not None
 
 
 def _mentions_right_columns(where: str, join: JoinSource) -> bool:
-    return any(joined in where for _, joined in join.right_columns)
+    """A right column _right_side didn't rewrite, e.g. one read unqualified in a subquery over the join view."""
+    return any(re.search(rf"(?<!\b{RIGHT}\.){re.escape(joined)}", where) for _, joined in join.right_columns)
 
 
 def _failing_right_rows(join: JoinSource, where: str, select: str) -> str:
-    return f"SELECT {select} FROM {join.right.hash} {RIGHT} WHERE {join.on(CO, RIGHT)} AND ({where})"
+    return f"SELECT {select} FROM {join.right_relation()} {RIGHT} WHERE {join.on(CO, RIGHT)} AND ({where})"
 
 
 def _with_right_values(query: str, join: JoinSource, where: str, right_columns: List[Tuple[str, str]]) -> str:
-    values = ", ".join(f'{RIGHT}.{column} AS "{joined}"' for column, joined in right_columns)
-    first_failing = f"{_failing_right_rows(join, where, values)} ORDER BY {RIGHT}.source_row_number, {RIGHT}.id LIMIT 1"
-    # the checks read the reported row's columns, so it is joined back for the LATERAL to see them
+    """
+    The right values of each reported row's first failing right row.
+    One join over the reported rows, as a LATERAL ... LIMIT 1 per row scans the whole right table each time.
+    The checks are re-run where only the left row (co) and the right row are in scope: the reported rows' columns
+    share the left columns' names, so an unqualified column would be ambiguous next to them.
+    """
+    values = ", ".join(f'{RIGHT}.{joined} AS "{joined}"' for _, joined in right_columns)
+    reported = ", ".join(f'{FIRST_RIGHT}."{joined}"' for _, joined in right_columns)
+    first_right = (
+        f"SELECT DISTINCT ON ({CO}.id) {CO}.id AS {LEFT_ID}, {values} FROM {join.left.hash} {CO} "
+        f"JOIN {join.right_relation()} {RIGHT} ON {join.on(CO, RIGHT)} AND ({where}) "
+        f"WHERE {CO}.id IN (SELECT id FROM {SEMI}) "
+        f"ORDER BY {CO}.id, {RIGHT}.{RIGHT_ORDER}, {RIGHT}.{RIGHT_ID}"
+    )
     return (
-        f"SELECT {SEMI}.*, matched.* FROM ({query}) {SEMI} "
-        f"JOIN {join.left.hash} {CO} ON {CO}.id = {SEMI}.id "
-        f"LEFT JOIN LATERAL ({first_failing}) matched ON TRUE "
+        f"WITH {SEMI} AS MATERIALIZED ({query}) "
+        f"SELECT {SEMI}.*, {reported} FROM {SEMI} "
+        f"JOIN ({first_right}) {FIRST_RIGHT} ON {FIRST_RIGHT}.{LEFT_ID} = {SEMI}.id "
         f"ORDER BY {SEMI}.id"
     )
 

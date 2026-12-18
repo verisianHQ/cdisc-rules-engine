@@ -1,11 +1,18 @@
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Tuple
 
+from cdisc_rules_engine.constants.metadata_columns import SOURCE_ROW_NUMBER
 from cdisc_rules_engine.data_service.sql_interface import PostgresQLInterface
 from cdisc_rules_engine.data_service.util import numeric_aware_equals_sql
 from cdisc_rules_engine.exceptions.custom_exceptions import ColumnNotFoundError, InvalidMatchKeyError
 from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
+
+
+# right_relation() column names a data column (a plain or hashed variable name) can never have
+RIGHT_ID = "__right_id"
+RIGHT_ORDER = "__right_order"
+RIGHT_KEY = "__right_key"
 
 
 def missing_match_key_error(pgi: PostgresQLInterface, key: str, table: SqlTableSchema) -> Exception:
@@ -14,9 +21,7 @@ def missing_match_key_error(pgi: PostgresQLInterface, key: str, table: SqlTableS
     return InvalidMatchKeyError(f"Match key {key.upper()} is not a variable in any dataset in the study")
 
 
-def _key_condition(left: SqlColumnSchema, right: SqlColumnSchema, left_alias: str, right_alias: str) -> str:
-    left_sql = f"{left_alias}.{left.hash}"
-    right_sql = f"{right_alias}.{right.hash}"
+def _key_condition(left: SqlColumnSchema, right: SqlColumnSchema, left_sql: str, right_sql: str) -> str:
     if left.type == right.type:
         return f"{left_sql} = {right_sql}"
     return numeric_aware_equals_sql(left_sql, right_sql)
@@ -31,9 +36,23 @@ class JoinSource:
     keys: Tuple[Tuple[SqlColumnSchema, SqlColumnSchema], ...]
     right_columns: Tuple[Tuple[str, str], ...]
 
+    def right_relation(self) -> str:
+        """
+        The right table with every column renamed: data columns to their hash in the join view, the rest to
+        reserved names. Nothing in it shares a name with a left column, so an unqualified left column in a
+        rule's checks can't be read from the right row instead.
+        """
+        order_hash = self.right.get_column_hash(SOURCE_ROW_NUMBER) or "id"
+        items = [f"id AS {RIGHT_ID}", f"{order_hash} AS {RIGHT_ORDER}"]
+        items += [f"{right_key.hash} AS {RIGHT_KEY}{index}" for index, (_, right_key) in enumerate(self.keys)]
+        items += [f"{column} AS {joined}" for column, joined in self.right_columns]
+        return f"(SELECT {', '.join(items)} FROM {self.right.hash})"
+
     def on(self, left_alias: str, right_alias: str) -> str:
+        """Join condition between the left table and right_relation()."""
         return " AND ".join(
-            _key_condition(left_key, right_key, left_alias, right_alias) for left_key, right_key in self.keys
+            _key_condition(left_key, right_key, f"{left_alias}.{left_key.hash}", f"{right_alias}.{RIGHT_KEY}{index}")
+            for index, (left_key, right_key) in enumerate(self.keys)
         )
 
 
@@ -77,7 +96,10 @@ class SqlJoinMerge:
         pivot_right = [col.lower() for col in pivot_right]
 
         keys = SqlJoinMerge._pivot_keys(pgi, left, right, pivot_left, pivot_right)
-        join_conditions = [_key_condition(left_column, right_column, "l", "r") for left_column, right_column in keys]
+        join_conditions = [
+            _key_condition(left_column, right_column, f"l.{left_column.hash}", f"r.{right_column.hash}")
+            for left_column, right_column in keys
+        ]
         if extra_conditions:
             join_conditions.extend(extra_conditions)
 
@@ -94,7 +116,7 @@ class SqlJoinMerge:
         existing = pgi.schema.get_table(name)
         if existing is not None:
             # rules check a join_source join with EXISTS so storing it would build the join they avoid
-            if existing.hash != stored_hash and existing.join_source is None:
+            if existing.hash != stored_hash:
                 view_hash = existing.hash
                 SqlJoinMerge._store(pgi, existing, f"SELECT * FROM {view_hash}", stored_hash)
                 # anything already built on the view reads the table from now on
