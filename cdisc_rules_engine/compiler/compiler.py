@@ -33,6 +33,8 @@ FILTER_BY_DATASET = "filter_by_dataset"
 REPORTED = "reported"  # stops us from re-selecting already reported rows
 SEMI = "semi"
 RIGHT = "joined_right"
+FIRST_RIGHT = "first_right"
+LEFT_ID = "__left_id"
 PART_ROW_COLUMN = "__part_row"
 SUMMARY_SENSITIVITIES = {Sensitivity.DATASET.value, Sensitivity.STUDY.value}
 ROW_SENSITIVITIES = {Sensitivity.RECORD.value, Sensitivity.GROUP.value, None}
@@ -150,7 +152,7 @@ class RuleQueryCompiler:
     def _semi_join_query(self, join: JoinSource, where: str, columns: List[str]) -> str:
         right_hashes = {joined for _, joined in join.right_columns}
         left_columns = [column for column in columns if column not in right_hashes]
-        reported_right = [column for column in columns if column in right_hashes]
+        reported_right = [(column, joined) for column, joined in join.right_columns if joined in columns]
 
         exists = f"EXISTS ({_failing_right_rows(join, where, '1')})"
         query = self._query(_select(left_columns), f"{join.left.hash} {CO}", exists)
@@ -346,21 +348,26 @@ def _failing_right_rows(join: JoinSource, where: str, select: str) -> str:
     return f"SELECT {select} FROM {join.right_relation()} {RIGHT} WHERE {join.on(CO, RIGHT)} AND ({where})"
 
 
-def _with_right_values(query: str, join: JoinSource, where: str, right_columns: List[str]) -> str:
+def _with_right_values(query: str, join: JoinSource, where: str, right_columns: List[Tuple[str, str]]) -> str:
     """
-    The first failing right row of each reported row. A reported row is carried as one column while its right row
-    is found, so a bare column in the checks can only be co's.
+    The right values of each reported row's first failing right row.
+    One join over the reported rows, as a LATERAL ... LIMIT 1 per row scans the whole right table each time.
+    The checks are re-run where only the left row (co) and the right row are in scope: the reported rows' columns
+    share the left columns' names, so an unqualified column would be ambiguous next to them.
     """
-    row_column = "__reported_row"
-    row = f"{SEMI}.{row_column}"
-    values = ", ".join(f'{RIGHT}.{column} AS "{column}"' for column in right_columns)
-    order = f"{RIGHT}.{RIGHT_ORDER}, {RIGHT}.{RIGHT_ID}"
-    first_failing = f"{_failing_right_rows(join, where, values)} ORDER BY {order} LIMIT 1"
+    values = ", ".join(f'{RIGHT}.{joined} AS "{joined}"' for _, joined in right_columns)
+    reported = ", ".join(f'{FIRST_RIGHT}."{joined}"' for _, joined in right_columns)
+    first_right = (
+        f"SELECT DISTINCT ON ({CO}.id) {CO}.id AS {LEFT_ID}, {values} FROM {join.left.hash} {CO} "
+        f"JOIN {join.right_relation()} {RIGHT} ON {join.on(CO, RIGHT)} AND ({where}) "
+        f"WHERE {CO}.id IN (SELECT id FROM {SEMI}) "
+        f"ORDER BY {CO}.id, {RIGHT}.{RIGHT_ORDER}, {RIGHT}.{RIGHT_ID}"
+    )
     return (
-        f"SELECT ({row}).*, matched.* FROM (SELECT failing AS {row_column} FROM ({query}) failing) {SEMI} "
-        f"JOIN {join.left.hash} {CO} ON {CO}.id = ({row}).id "
-        f"LEFT JOIN LATERAL ({first_failing}) matched ON TRUE "
-        f"ORDER BY ({row}).id"
+        f"WITH {SEMI} AS MATERIALIZED ({query}) "
+        f"SELECT {SEMI}.*, {reported} FROM {SEMI} "
+        f"JOIN ({first_right}) {FIRST_RIGHT} ON {FIRST_RIGHT}.{LEFT_ID} = {SEMI}.id "
+        f"ORDER BY {SEMI}.id"
     )
 
 
