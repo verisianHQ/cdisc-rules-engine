@@ -15,6 +15,9 @@ from cdisc_rules_engine.services import logger
 
 load_dotenv()
 
+# JIT compiles the big generated rule queries for longer than it saves running them
+CONNECTION_OPTIONS = "-c jit=off"
+
 
 @dataclass
 class DatabaseConfigPostgres:
@@ -72,6 +75,7 @@ class DatabasePostgres:
                     self.config.max_connections,
                     self.dburi,
                     connect_timeout=self.config.connect_timeout,
+                    options=CONNECTION_OPTIONS,
                 )
             try:
                 return psycopg2.pool.SimpleConnectionPool(
@@ -83,6 +87,7 @@ class DatabasePostgres:
                     user=self.config.user,
                     password=self.config.password,
                     connect_timeout=self.config.connect_timeout,
+                    options=CONNECTION_OPTIONS,
                 )
             except psycopg2.OperationalError as e:
                 raise DatabaseConnectionError(
