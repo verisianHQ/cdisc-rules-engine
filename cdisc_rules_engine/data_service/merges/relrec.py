@@ -211,13 +211,7 @@ class SqlRelrecMerge:
         right_domains = set(rel["rdomain_right"] for rel in relationships)
 
         for right_domain in right_domains:
-            # Try to find the table for this domain in the schema
-            right_table = None
-            for table_name, table_schema in pgi.schema.get_tables():
-                if table_name.lower().startswith(right_domain.lower()):
-                    right_table = table_schema
-                    break
-
+            right_table = pgi.schema.get_table(right_domain.lower())
             if right_table:
                 # Get column mappings for this domain
                 column_mappings = SqlRelrecMerge._apply_wildcard_renaming(
