@@ -1,12 +1,12 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from cdisc_rules_engine.compiler.sources.records import supp_join
 from cdisc_rules_engine.exceptions.custom_exceptions import DomainNotFoundInDefineXMLError
-from cdisc_rules_engine.metadata.store import DEFINE_VARIABLES_TYPE, MetadataStore
+from cdisc_rules_engine.metadata.store import DEFINE_VARIABLES_TYPE, VLM_SOURCE_DS, MetadataStore
 from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
 
@@ -15,6 +15,8 @@ RESOURCES = Path(__file__).parents[3] / "resources"
 DEFINE_2_0 = RESOURCES / "test_defineV20-SDTM.xml"
 # Define-XML 2.1: SUPPDM has Domain="DM"
 DEFINE_2_1 = RESOURCES / "test_defineV22-SDTM.xml"
+# QS is split into QSPH and QSSL; DM is declared only under its own name
+DEFINE_SPLIT_QS = RESOURCES / "define.xml"
 
 
 def _store(define, name, domain, rdomain="", split_part_filenames=None):
@@ -93,6 +95,44 @@ def test_define_dataset_keeps_metadata_and_variable_order(
 
 def test_define_dataset_is_empty_when_dataset_not_in_define():
     assert _define_dataset(DEFINE_2_0, "xx", "XX") == {}
+
+
+def _define_vlms(*args, **kwargs):
+    store, dataset = _store(*args, **kwargs)
+    return store.define_vlms(dataset)
+
+
+@pytest.mark.parametrize("parts", [["qssl.xpt", "qsph.xpt"], ["qsph.xpt", "qssl.xpt"]])
+def test_define_vlms_read_from_every_split_part_whatever_the_load_order(parts):
+    vlms = _define_vlms(DEFINE_SPLIT_QS, "QS", "QS", split_part_filenames=parts)
+    assert len(vlms) == 6
+    assert {vlm[VLM_SOURCE_DS] for vlm in vlms} == {"QSPH"}
+
+
+def test_define_vlms_fall_back_to_the_combined_name_when_no_split_part_is_declared():
+    vlms = _define_vlms(DEFINE_SPLIT_QS, "DM", "DM", split_part_filenames=["dm1.xpt", "dm2.xpt"])
+    assert len(vlms) == 2
+    assert {vlm[VLM_SOURCE_DS] for vlm in vlms} == {None}
+
+
+def test_define_vlms_are_empty_when_dataset_not_in_define():
+    assert _define_vlms(DEFINE_SPLIT_QS, "xx", "XX") == []
+
+
+def test_define_vlms_skip_the_combined_name_when_a_split_part_is_declared():
+    read = []
+
+    def extract(domain_name, name):
+        read.append(name)
+        return [{"define_variable_name": "QSORRES"}]
+
+    store, dataset = _store(DEFINE_SPLIT_QS, "QS", "QS", split_part_filenames=["qsph.xpt", "qssl.xpt"])
+    with patch.object(
+        MetadataStore, "_define_reader", return_value=SimpleNamespace(extract_value_level_metadata=extract)
+    ):
+        vlms = store.define_vlms(dataset)
+    assert read == ["QSPH", "QSSL"]
+    assert [vlm[VLM_SOURCE_DS] for vlm in vlms] == ["QSPH", "QSSL"]
 
 
 def _dataset_schema(*columns):

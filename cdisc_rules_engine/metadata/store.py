@@ -78,6 +78,8 @@ DEFINE_VLM_TYPE = {
     "define_vlm_has_comment": "Bool",
 }
 
+VLM_SOURCE_DS = "define_vlm_source_ds"
+
 
 class MetadataStore:
 
@@ -212,12 +214,21 @@ class MetadataStore:
     def _read_define_vlms(self, dataset: BaseDatasetMetadata) -> List[dict]:
         reader = self._define_reader()
         domain = self._define_domain(dataset)
-        try:
-            _, metadata = self._extract_from_define(
-                dataset, lambda name: reader.extract_value_level_metadata(domain_name=domain, name=name)
-            )
-        except DomainNotFoundInDefineXMLError as e:
-            logger.warning(f"No value level metadata for dataset '{dataset.name}': {e}")
+        combined = dataset.name.upper()
+        parts = [name for name in self._define_names(dataset) if name != combined]
+        for names, tagged in ((parts, True), ([combined], False)):
+            metadata, declared = [], False
+            for name in names:
+                try:
+                    part_vlms = reader.extract_value_level_metadata(domain_name=domain, name=name)
+                except DomainNotFoundInDefineXMLError:
+                    continue
+                declared = True
+                metadata.extend({**vlm, VLM_SOURCE_DS: name if tagged else None} for vlm in part_vlms)
+            if declared:
+                break
+        else:
+            logger.warning(f"No value level metadata for dataset '{dataset.name}': it is not in the define")
             return []
 
         vlms = []

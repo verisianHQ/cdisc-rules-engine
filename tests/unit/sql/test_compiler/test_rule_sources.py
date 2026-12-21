@@ -1,5 +1,6 @@
 """The rows each rule type's checks read, as views over the study's data and metadata."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +13,8 @@ from cdisc_rules_engine.metadata.store import MetadataStore
 from cdisc_rules_engine.models.test_dataset import TestDataset
 from cdisc_rules_engine.standards.base_dataset_metdata import BaseDatasetMetadata
 from cdisc_rules_engine.standards.default_standards_context import DefaultStandardsContext
+
+SPLIT_QS_DEFINE = Path(__file__).parents[3] / "resources" / "define.xml"
 
 LB = {
     "STUDYID": ["S", "S", "S"],
@@ -99,6 +102,46 @@ def test_a_value_level_metadata_describes_the_values_its_where_clause_matches(st
         ("5", "LBORRES.GLUC", 1.0),
         ("7", "LBORRES.GLUC", 1.0),
     ]
+
+
+def split_qs_define(tmp_path, qs2_reuses_qs1_value_list=False):
+    """The define's QSPH and QSSL renamed to split parts QS1 and QS2. Only QS1 has a QSORRES value list."""
+    text = SPLIT_QS_DEFINE.read_text()
+    text = text.replace('Name="QSPH" Domain="QS"', 'Name="QS1" Domain="QS"')
+    text = text.replace('Name="QSSL" Domain="QS"', 'Name="QS2" Domain="QS"')
+    if qs2_reuses_qs1_value_list:
+        qs2_qsorres = '<ItemDef OID="IT.QSSL.QSORRES"'
+        origin_end = text.index("</def:Origin>", text.index(qs2_qsorres)) + len("</def:Origin>")
+        text = text[:origin_end] + '\n        <def:ValueListRef ValueListOID="VL.QSORRES_PHQ"/>' + text[origin_end:]
+    define = tmp_path / "define.xml"
+    define.write_text(text)
+    return define
+
+
+def qsorres_vlm_records(sdtm_standards_context, define):
+    parts = [
+        TestDataset.from_records(name, {"USUBJID": ["1"], "QSSEQ": [seq], "QSTESTCD": ["PHQ0110"], "QSORRES": ["X"]})
+        for name, seq in (("QS1", 1), ("QS2", 2))
+    ]
+    data_service = PostgresQLDataService.from_list_of_testdatasets(
+        parts, sdtm_standards_context, define_xml_path=str(define)
+    )
+    try:
+        described = rows(data_service, "Value Check against Define XML VLM", dataset="qs")
+    finally:
+        data_service.pgi.close()
+    return [row["qsseq"] for row in described if row["variable_name"] == "QSORRES"]
+
+
+def test_value_level_metadata_of_one_split_part_does_not_apply_to_another_parts_records(
+    sdtm_standards_context, tmp_path
+):
+    assert qsorres_vlm_records(sdtm_standards_context, split_qs_define(tmp_path)) == [1]
+
+
+def test_split_parts_declaring_the_same_value_list_apply_it_once_per_record(sdtm_standards_context, tmp_path):
+    define = split_qs_define(tmp_path, qs2_reuses_qs1_value_list=True)
+    assert qsorres_vlm_records(sdtm_standards_context, define) == [1, 2]
 
 
 def test_library_metadata_missing_from_a_variable_is_the_text_none(study):
