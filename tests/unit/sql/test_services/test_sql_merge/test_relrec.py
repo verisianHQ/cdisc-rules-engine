@@ -6,7 +6,10 @@ from cdisc_rules_engine.data_service.merges.relrec import LINK_PLANNER_SETTINGS,
 from cdisc_rules_engine.data_service.postgresql_data_service import (
     PostgresQLDataService,
 )
+from cdisc_rules_engine.enums.static_tables import StaticTables
 from cdisc_rules_engine.exceptions.custom_exceptions import ColumnNotFoundError
+from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
+from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
 
 SIMPLE_RELREC_DATA = {
     "original": {
@@ -676,6 +679,41 @@ def test_relrec_merge_blank_related_idvarval_links_nothing(sdtm_standards_contex
             FROM {result_schema.hash} ORDER BY id"""
     )
     assert [(r["ecseq"], r["aeseq"]) for r in pgi.fetch_all()] == [(1, 1)]
+
+
+def test_relrec_merge_related_domain_ignores_tables_sharing_its_prefix(sdtm_standards_context):
+    """RDOMAIN EX reads the EX dataset, not a dictionary table registered before it such as ex_meddra."""
+    ds = PostgresQLDataService.instance()
+    pgi = ds.pgi
+    meddra = SqlTableSchema.static(StaticTables.MEDDRA_TABLE_NAME.value)
+    meddra.add_column(SqlColumnSchema(name="term_code", hash="term_code", type="Char"))
+    pgi.schema.add_table(meddra)
+
+    ae_data = {"STUDYID": ["S1"], "USUBJID": ["U1"], "AESEQ": [1]}
+    ex_data = {"STUDYID": ["S1"], "USUBJID": ["U1"], "EXSEQ": [1], "EXTRT": ["DRUG A"]}
+    relrec_data = {
+        "STUDYID": ["S1", "S1"],
+        "USUBJID": ["U1", "U1"],
+        "RELID": ["R1", "R1"],
+        "RDOMAIN": ["AE", "EX"],
+        "IDVAR": ["AESEQ", "EXSEQ"],
+        "IDVARVAL": ["1", "1"],
+    }
+    ae_schema = PostgresQLDataService.add_test_dataset(ds, "ae", ae_data, sdtm_standards_context)
+    PostgresQLDataService.add_test_dataset(ds, "ex", ex_data, sdtm_standards_context)
+    relrec_schema = PostgresQLDataService.add_test_dataset(ds, "relrec", relrec_data, sdtm_standards_context)
+
+    result_schema = SqlRelrecMerge.perform_join(
+        pgi=pgi, original=ae_schema, relrec=relrec_schema, domain="AE", wildcard="__"
+    )
+
+    assert not result_schema.has_column("relrec.term_code")
+    pgi.execute_sql(
+        f"""SELECT {result_schema.get_column_hash('relrec.__seq')} AS exseq,
+                {result_schema.get_column_hash('relrec.extrt')} AS extrt
+            FROM {result_schema.hash} ORDER BY id"""
+    )
+    assert [(r["exseq"], r["extrt"]) for r in pgi.fetch_all()] == [(1, "DRUG A")]
 
 
 def test_relrec_merge_leaves_connections_as_they_were(sdtm_standards_context, monkeypatch):
