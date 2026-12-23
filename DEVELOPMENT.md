@@ -30,18 +30,25 @@ The end-to-end tests in `tests/QARegressionTests` (marked `regression`) are skip
 
 ## **Creating an executable version**
 
-**Linux**
+**Linux / macOS**
 
-`pyinstaller core.py --add-data=venv/lib/python3.12/site-packages/xmlschema/schemas:xmlschema/schemas --add-data=resources/cache:resources/cache --add-data=resources/templates:resources/templates --add-data=resources/schema:resources/schema`
+`pyinstaller core.py --collect-all pgserver --collect-submodules pyreadstat --add-data=cdisc_rules_engine/data_service/schemas:cdisc_rules_engine/data_service/schemas --add-data=venv/lib/python3.12/site-packages/xmlschema/schemas:xmlschema/schemas --add-data=resources/cache:resources/cache --add-data=resources/templates:resources/templates --add-data=resources/schema:resources/schema`
 
 **Windows**
 
-`pyinstaller core.py --add-data=".venv/Lib/site-packages/xmlschema/schemas;xmlschema/schemas" --add-data="resources/cache;resources/cache" --add-data="resources/templates;resources/templates" --add-data="resources/schema;resources/schema"`
+`pyinstaller core.py --collect-all pgserver --collect-submodules pyreadstat --add-data="cdisc_rules_engine/data_service/schemas;cdisc_rules_engine/data_service/schemas" --add-data=".venv/Lib/site-packages/xmlschema/schemas;xmlschema/schemas" --add-data="resources/cache;resources/cache" --add-data="resources/templates;resources/templates" --add-data="resources/schema;resources/schema"`
 
 _Note .venv should be replaced with path to python installation or virtual environment_
 
-This will create an executable version in the `dist` folder. The version does not require having Python installed and
-can be launched by running `core` script with all necessary CLI arguments.
+Compared with CDISC CORE, three extra options are needed:
+
+- `--collect-all pgserver` bundles the PostgreSQL binaries used for the in-memory database (`-mem`, and the default when no `DATABASE_*` settings are found). PyInstaller only follows Python imports, so it misses them otherwise.
+- `--collect-submodules pyreadstat` bundles the compiled pyreadstat modules used to read `.xpt` files.
+- `cdisc_rules_engine/data_service/schemas` holds the SQL files the engine runs when it sets up the database.
+
+This will create an executable version in the `dist/core` folder. The version does not require having Python installed and
+can be launched by running the `core` executable with all necessary CLI arguments. Run it from the `dist/core/_internal`
+folder (e.g. `cd dist/core/_internal` then `../core validate ...`), since the default cache and report template paths are relative to the working directory.
 
 ## **Creating .whl file**
 
