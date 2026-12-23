@@ -2,6 +2,7 @@ import itertools
 import signal
 import sys
 import time
+import traceback
 from contextlib import contextmanager
 from cdisc_rules_engine.models.dictionaries.dictionary_types import DictionaryTypes
 from typing import Iterator, List
@@ -14,6 +15,7 @@ from cdisc_rules_engine.data_service.postgresql_data_service import (
 )
 from cdisc_rules_engine.enums.execution_status import ExecutionStatus
 from cdisc_rules_engine.enums.progress_parameter_options import ProgressParameterOptions
+from cdisc_rules_engine.models.failed_validation_entity import FailedValidationEntity
 from cdisc_rules_engine.models.library_metadata_container import (
     LibraryMetadataContainer,
 )
@@ -91,14 +93,28 @@ def sql_validate_single_rule(
         ).to_representation()
         return RuleValidationResult(rule, [invalid])
 
-    rule["conditions"] = ConditionCompositeFactory.get_condition_composite(rule["conditions"])
-    # call rule engine; a rule that needs an input the user didn't supply is reported as not applicable
+    # a rule that needs an input the user didn't supply is reported as not applicable
     not_applicable_reason = get_not_applicable_reason(missing_inputs) if missing_inputs else None
-    results = engine.sql_validate_single_rule(rule, not_applicable_reason=not_applicable_reason)
+    try:
+        rule["conditions"] = ConditionCompositeFactory.get_condition_composite(rule["conditions"])
+        results = engine.sql_validate_single_rule(rule, not_applicable_reason=not_applicable_reason)
+    except Exception as e:
+        engine_logger.error(f"Rule {rule.get('core_id')} failed: {e}\n{traceback.format_exc()}")
+        return rule_execution_error(rule, "An unknown exception has occurred", e)
     results = list(itertools.chain(*results.values()))
     if args.progress == ProgressParameterOptions.VERBOSE_OUTPUT.value:
         engine_logger.log(f"{rule['core_id']} validation complete")
     return RuleValidationResult(rule, results)
+
+
+def rule_execution_error(rule: dict, error: str, exception: Exception) -> RuleValidationResult:
+    """A rule that failed outside any one dataset."""
+    failed = ValidationErrorContainer(
+        status=ExecutionStatus.EXECUTION_ERROR.value,
+        message="rule execution error",
+        errors=[FailedValidationEntity(error=error, message=f"{type(exception).__name__}: {exception}", dataset=None)],
+    ).to_representation()
+    return RuleValidationResult(rule, [failed])
 
 
 def set_log_level(args):
