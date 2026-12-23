@@ -6,6 +6,7 @@ from cdisc_rules_engine.data_service.merges.join import SqlJoinMerge
 from cdisc_rules_engine.data_service.postgresql_data_service import (
     PostgresQLDataService,
 )
+from cdisc_rules_engine.data_service.util import numeric_aware_equals_sql
 from cdisc_rules_engine.exceptions.custom_exceptions import (
     ColumnNotFoundError,
     InvalidMatchKeyError,
@@ -350,6 +351,53 @@ def test_join_mismatched_types_with_scientific_notation():
     assert results["Big"] == 10
     assert results["Sci"] == 20
     assert results["NoMatch"] is None
+
+
+def test_full_outer_join_on_a_text_key_and_a_numeric_key():
+    """Postgres runs a FULL JOIN only on a hashable or mergeable condition, so the key comparison must be one."""
+    ds = PostgresQLDataService.instance()
+    left_schema = PostgresQLDataService.add_test_dataset(
+        ds, "l", {"KEY": ["1E5", "A"], "NAME": ["Sci", "Text"]}, DefaultStandardsContext()
+    )
+    right_schema = PostgresQLDataService.add_test_dataset(
+        ds, "r", {"KEY": [100000, 7], "AGE": [20, 30]}, DefaultStandardsContext()
+    )
+    assert (left_schema.get_column("key").type, right_schema.get_column("key").type) == ("Char", "Num")
+
+    result = SqlJoinMerge.perform_join(
+        pgi=ds.pgi, left=left_schema, right=right_schema, pivot_left=["KEY"], pivot_right=["KEY"], type="FULL OUTER"
+    )
+
+    ds.pgi.execute_sql(f"SELECT name, {result.get_column_hash('age')}::int AS age FROM {result.hash} ORDER BY name")
+    assert [(row["name"], row["age"]) for row in ds.pgi.fetch_all()] == [("Sci", 20), ("Text", None), (None, 30)]
+
+
+@pytest.mark.parametrize(
+    "left, right, expected",
+    [
+        ("1", "1", True),
+        ("1", "1.0", True),
+        ("1.50", " 1.5", True),
+        ("1E5", "100000", True),
+        ("15E-1", "1.5", True),
+        ("-0", "0", True),
+        ("01", "1", True),
+        ("1", "1a", False),
+        ("abc", "abc", True),
+        ("abc", "ABC", False),
+        (" 1x", "1x", False),
+        ("1", None, None),
+        (None, None, None),
+    ],
+)
+def test_numeric_aware_equals_sql(left, right, expected):
+    """Numerically equal when both sides parse as numbers, plain text equality otherwise."""
+    pgi = PostgresQLDataService.instance().pgi
+    pgi.execute_sql(
+        f"SELECT {numeric_aware_equals_sql('l', 'r')} AS equal FROM (VALUES (%s::text, %s::text)) AS v(l, r)",
+        (left, right),
+    )
+    assert pgi.fetch_all()[0]["equal"] is expected
 
 
 def _relkind(ds, table_hash):

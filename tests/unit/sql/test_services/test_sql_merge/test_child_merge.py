@@ -9,7 +9,7 @@ from cdisc_rules_engine.data_service.merges.child import SqlChildMerge
 from cdisc_rules_engine.data_service.postgresql_data_service import (
     PostgresQLDataService,
 )
-from cdisc_rules_engine.data_service.util import numeric_aware_equals_sql, numeric_aware_key_sql
+from cdisc_rules_engine.data_service.util import numeric_aware_equals_sql, safe_numeric_cast_sql
 from cdisc_rules_engine.exceptions.custom_exceptions import ColumnNotFoundError, MatchDatasetNotFoundError
 from cdisc_rules_engine.models.sql.table_schema import SqlTableSchema
 
@@ -485,8 +485,16 @@ def test_child_merge_parent_rows_narrowed_to_linked_ones(sdtm_standards_context)
     assert merged_rows() == expected
 
 
-def test_numeric_aware_key_agrees_with_numeric_aware_equals():
-    """Keys are equal for exactly the pairs numeric_aware_equals_sql calls equal."""
+def case_numeric_equals_sql(left_sql: str, right_sql: str) -> str:
+    """numeric_aware_equals_sql's old form, a CASE over both sides: numeric equality if both parse, else text."""
+    left_numeric, right_numeric = safe_numeric_cast_sql(left_sql), safe_numeric_cast_sql(right_sql)
+    return f"""(CASE WHEN ({left_numeric}) IS NOT NULL AND ({right_numeric}) IS NOT NULL
+                THEN ({left_numeric}) = ({right_numeric})
+                ELSE CAST({left_sql} AS TEXT) = CAST({right_sql} AS TEXT) END)"""
+
+
+def test_numeric_aware_equals_agrees_with_comparing_numbers_numerically_and_the_rest_as_text():
+    """The hashable key comparison gives the same answer as the CASE over both sides on every pair."""
     ds = PostgresQLDataService.instance()
     values = [
         "1",
@@ -518,7 +526,6 @@ def test_numeric_aware_key_agrees_with_numeric_aware_equals():
     rows = ", ".join("(NULL)" if value is None else f"('{value}')" for value in values)
     ds.pgi.execute_sql(
         f"""SELECT a.v AS a, b.v AS b FROM (VALUES {rows}) a(v) CROSS JOIN (VALUES {rows}) b(v)
-            WHERE ({numeric_aware_key_sql("a.v")} = {numeric_aware_key_sql("b.v")})
-                IS DISTINCT FROM {numeric_aware_equals_sql("a.v", "b.v")}"""
+            WHERE {numeric_aware_equals_sql("a.v", "b.v")} IS DISTINCT FROM {case_numeric_equals_sql("a.v", "b.v")}"""
     )
     assert ds.pgi.fetch_all() == []

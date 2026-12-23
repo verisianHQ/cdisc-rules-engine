@@ -45,25 +45,19 @@ def float_tolerant_numeric_sql(value_sql: str) -> str:
 
 def numeric_aware_equals_sql(left_sql: str, right_sql: str) -> str:
     """
-    Compare two SQL expressions for equality, preferring a numeric comparison when both
-    sides parse as numbers and falling back to a plain text comparison otherwise.
+    Compare two SQL expressions for equality, numerically when both sides parse as numbers
+    and as plain text otherwise.
+    One key per side rather than a CASE over both, so Postgres can hash join on it: a CASE mixing
+    both sides is evaluated for every pair of rows, and isn't allowed as a FULL JOIN's only condition.
     """
-    left_numeric = safe_numeric_cast_sql(left_sql)
-    right_numeric = safe_numeric_cast_sql(right_sql)
-    return f"""(
-        CASE
-            WHEN ({left_numeric}) IS NOT NULL AND ({right_numeric}) IS NOT NULL
-                THEN ({left_numeric}) = ({right_numeric})
-            ELSE CAST({left_sql} AS TEXT) = CAST({right_sql} AS TEXT)
-        END
-    )"""
+    return f"(({numeric_aware_key_sql(left_sql)}) = ({numeric_aware_key_sql(right_sql)}))"
 
 
 def numeric_aware_key_sql(value_sql: str) -> str:
     """
-    A text key on which two values are equal exactly when numeric_aware_equals_sql says they are,
-    but usable as a hash join key. Numbers become canonical decimal text (1.50, 1.5 and 15E-1 all
-    give '1.5'), anything else is left as it is.
+    A text key, usable as a hash join key, on which two values are equal exactly when they are
+    numerically equal (both parse as numbers) or textually equal (otherwise). Numbers become
+    canonical decimal text (1.50, 1.5 and 15E-1 all give '1.5'), anything else is left as it is.
     """
     text = f"CAST({value_sql} AS TEXT)"
     number = f"CAST(CAST(TRIM({text}) AS NUMERIC) AS TEXT)"
