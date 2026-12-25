@@ -160,6 +160,13 @@ class PostgresQLInterface:
         self.schema.add_table(schema)
         logger.info(f"Table {schema.name} created successfully")
 
+    def analyze(self, tables: List[str]) -> None:
+        """Gather planner statistics now rather than whenever autovacuum gets to the tables."""
+        hashes = [self.schema.get_table_hash(table) for table in tables]
+        hashes = [table_hash for table_hash in hashes if table_hash]
+        if hashes:
+            self.execute_sql(f"ANALYZE {', '.join(hashes)}")
+
     def create_index(self, table: str, columns: List[str]) -> None:
         table_schema = self.schema.get_table(table)
         if not table_schema:

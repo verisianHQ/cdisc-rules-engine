@@ -178,6 +178,7 @@ class PostgresQLDataService:
         )
         instance._populate_data_referenced_codelists(standards_context)
         SqlDataPreprocessor.run(instance, standards_context)
+        instance.pgi.analyze([dataset.name for dataset in instance.datasets])
         return instance
 
     @staticmethod

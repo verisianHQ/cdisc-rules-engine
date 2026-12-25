@@ -1,3 +1,4 @@
+import os
 import pickle
 
 from cdisc_rules_engine.constants.data_structures import BDS
@@ -199,3 +200,23 @@ def test_data_referenced_ct_packages_are_indexed_and_analyzed(sdtm_standards_con
         "SELECT attname FROM pg_stats WHERE tablename = %s", (StaticTables.IG_CODELIST_TABLE_NAME.value,)
     )
     assert "item_code" in {row["attname"] for row in data_service.pgi.fetch_all()}
+
+
+def test_connections_run_with_jit_off():
+    data_service = PostgresQLDataService.instance()
+
+    data_service.pgi.execute_sql("SHOW jit")
+
+    assert data_service.pgi.fetch_one()["jit"] == "off"
+
+
+def test_loading_dataset_paths_gathers_planner_statistics():
+    dataset_path = os.path.join("tests", "resources", "datasets", "ae.xpt")
+    data_service = PostgresQLDataService.from_dataset_paths([dataset_path], DefaultStandardsContext())
+    table_hash = data_service.pgi.schema.get_table_hash("ae")
+
+    data_service.pgi.execute_sql("SELECT COUNT(*) AS cnt FROM pg_stats WHERE tablename = %s", (table_hash,))
+    result = data_service.pgi.fetch_one()
+    data_service.pgi.wipe()
+
+    assert result["cnt"] > 0
