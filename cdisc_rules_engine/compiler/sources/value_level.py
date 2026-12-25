@@ -9,8 +9,10 @@ e.g. LBTESTCD alongside LBORRES.
 
 from cdisc_rules_engine.compiler.sources.context import SourceContext
 from cdisc_rules_engine.compiler.sources.views import columns_of, empty_body, ensure_view, typed
+from cdisc_rules_engine.constants.metadata_columns import SOURCE_DS
 from cdisc_rules_engine.data_service.sql_serialiser import SQLSerialiser
-from cdisc_rules_engine.metadata.store import DEFINE_VLM_TYPE
+from cdisc_rules_engine.data_service.util import quote_literal_sql
+from cdisc_rules_engine.metadata.store import DEFINE_VLM_TYPE, VLM_SOURCE_DS
 from cdisc_rules_engine.metadata.vlm import UntranslatableWhereClause, where_clause_to_sql
 from cdisc_rules_engine.models.sql.column_schema import SqlColumnSchema
 from cdisc_rules_engine.services import logger
@@ -49,6 +51,7 @@ def against_define_vlm(context: SourceContext) -> str:
         record_columns.append((name, column))
     columns = [*columns_of(VLM_COLUMNS), *[SqlColumnSchema.generated(name, c.type) for name, c in record_columns]]
 
+    source_ds_hash = source_schema.get_column_hash(SOURCE_DS)
     selects = []
     for vlm in context.store.define_vlms(context.dataset_metadata):
         variable_name = (vlm.get("define_variable_name") or "").upper()
@@ -62,6 +65,9 @@ def against_define_vlm(context: SourceContext) -> str:
             # skip the one VLM rather than failing the whole rule
             logger.warning(f"Skipping VLM for '{variable_name}': {e}")
             continue
+        split_part = vlm.get(VLM_SOURCE_DS)
+        if split_part and source_ds_hash:
+            where = f"{where} AND {VLM_SOURCE}.{source_ds_hash} = {quote_literal_sql(split_part)}"
 
         safe_name = variable_name.replace("'", "''")
         parts = [
