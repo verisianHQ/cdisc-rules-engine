@@ -22,5 +22,5 @@ dask[array]==2024.6.0
 pyreadstat==1.2.7
 fastparquet==2024.2.0
 psycopg2-binary==2.9.10
-pyarrow==24.0.0
+pyarrow==26.0.1
 pgserver==0.1.4
